@@ -84,8 +84,8 @@ desc: Reading, writing, opening and simulating a MuJoCo model, in MJCF.
 # what it requires.
 #
 # What a run keeps does require it: 0.10.86 is the release whose sandbox has the
-# record writer ('record') the simulation keeps its scene and its recording
-# with, and which reads 'keeps:' below, for 'pc qual sim export'. An older one
+# record writer ('record') the simulation keeps its scene with, and which
+# reads 'keeps:' below, for 'pc qual sim export'. An older one
 # has no such module to import. So this branch reaches the one other packages
 # track only once that release is published.
 partcad: ">=0.10.86"
@@ -494,13 +494,14 @@ simulation:
       names_file: true
     # What a run keeps, by type, for 'pc qual sim export -t <type>': each as the
     # run had it, byte for byte. Declared here so that an export knows which
-    # types it can ask for before anything runs ('simulate_mujoco.keep').
+    # types it can ask for before anything runs ('simulate_mujoco.keep'). The
+    # scene and nothing else: the recording is a view for a person, which
+    # PartCAD hands out itself, not data for the next tool.
     keeps:
       mjcf:
         desc: >-
           The scene MuJoCo was started with: the model, the meshes it refers to, and the sidecar of
           PartCAD's names beside it
-      video: {desc: "The recording of the run, where one was asked for"}
     # How long, in seconds of simulated time. Ten is long enough for something
     # that is going to fall over to have fallen over and come to rest.
     duration: 10.0

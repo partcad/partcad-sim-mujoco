@@ -1403,28 +1403,63 @@ def run(mujoco, path, request, started, console):
         recorded = film.record(path, guard.deadline, warnings)
         if recorded:
             result["video"] = recorded
-    # What the run read and wrote, kept for 'pc qual sim export' (see 'keep').
-    keep(request, scene_file, path, result.get("video"))
+    # What the run read, kept for 'pc qual sim export' (see 'keep').
+    keep(request, scene_file)
     if warnings:
         result["warnings"] = warnings
     return result
 
 
-# The scene's own files beside it, as the MJCF exporter names them after it
-# ('export_mjcf.process'): 'scene.xml' writes 'scene_meshes/' and the sidecar
-# 'scene.xml.names.json'.
-MESHES_SUFFIX = "_meshes"
+# Which directory a file an MJCF element names is under, as '<compiler>' says:
+# 'meshdir' for what a mesh, a skin or a height field reads, 'texturedir' for a
+# texture, and 'assetdir' for both where the other is not given. Anything else --
+# an '<include>' -- is relative to the model itself.
+ASSET_DIRECTORIES = {"mesh": "meshdir", "skin": "meshdir", "hfield": "meshdir", "texture": "texturedir"}
 
 
-def keep(request, scene_file, path, video=None):
-    """Keep what this run read and wrote in PartCAD's record of it, by type, for 'pc qual sim export -t <type>'.
+def referenced(scene_file):
+    """What the scene refers to beside it: each entry of its directory a 'file' attribute reaches, in order.
 
-    'mjcf' is the scene MuJoCo was started with as it was handed over - the
-    model, the meshes it refers to and the sidecar of PartCAD's names beside it,
-    so that what is handed out opens in MuJoCo as it is - and 'video' the
-    recording of the run, where one was made. Each is already in the run's
+    The entry is the first part of the path -- a file, or the directory holding
+    one -- since that is what has to travel with the model for it to open. Read
+    from the model rather than assumed: the exporter writes its meshes under
+    '<stem>_meshes/' unless told otherwise, and a package that re-tunes the
+    export for its own scenes is read above this one's ('simulation._scene_export'),
+    so its 'mesh_dir' reaches the scene a simulation is handed. A path that
+    leaves the model's directory is not the scene's to keep.
+    """
+    from xml.etree import ElementTree
+
+    root = ElementTree.parse(scene_file).getroot()
+    compiler = root.find("compiler")
+    entries = []
+    for element in root.iter():
+        name = element.get("file")
+        if not name:
+            continue
+        under = ""
+        key = ASSET_DIRECTORIES.get(element.tag)
+        if key and compiler is not None:
+            under = compiler.get(key) or compiler.get("assetdir") or ""
+        relative = os.path.normpath(os.path.join(under, name))
+        if os.path.isabs(relative) or relative == os.pardir or relative.startswith(os.pardir + os.sep):
+            continue
+        entry = relative.split(os.sep)[0]
+        if entry not in entries:
+            entries.append(entry)
+    return entries
+
+
+def keep(request, scene_file):
+    """Keep the scene MuJoCo was started with in PartCAD's record of the run, as 'mjcf', for 'pc qual sim export'.
+
+    The model, what it refers to beside it ('referenced': the meshes, wherever
+    the export put them) and the sidecar of PartCAD's names, so that what is
+    handed out opens in MuJoCo as it is. All of it is already in the run's
     directory, which is the record, and is listed rather than copied (PartCAD's
-    'record'). The types kept, sorted; none where PartCAD asked for no record.
+    'record'). Nothing else: a recording is a view for a person, which PartCAD
+    hands out itself, not data for the next tool. The types kept, sorted; none
+    where PartCAD asked for no record.
     """
     import record
 
@@ -1432,11 +1467,10 @@ def keep(request, scene_file, path, video=None):
     if not kept:
         return []
     kept.keep("mjcf", scene_file)
-    meshes = os.path.join(
-        os.path.dirname(os.path.abspath(scene_file)), os.path.splitext(os.path.basename(scene_file))[0] + MESHES_SUFFIX
-    )
-    if os.path.isdir(meshes):
-        kept.keep("mjcf", meshes)
+    base = os.path.dirname(os.path.abspath(scene_file))
+    for entry in referenced(scene_file):
+        if os.path.exists(os.path.join(base, entry)):
+            kept.keep("mjcf", os.path.join(base, entry))
     try:
         import naming
 
@@ -1445,9 +1479,5 @@ def keep(request, scene_file, path, video=None):
         sidecar = None
     if sidecar and os.path.isfile(sidecar):
         kept.keep("mjcf", sidecar)
-    if video:
-        recording = video if os.path.isabs(video) else os.path.join(path, video)
-        if os.path.isfile(recording):
-            kept.keep("video", recording)
     kept.write()
     return sorted(kept.kept)
