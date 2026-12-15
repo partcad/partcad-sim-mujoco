@@ -1403,6 +1403,51 @@ def run(mujoco, path, request, started, console):
         recorded = film.record(path, guard.deadline, warnings)
         if recorded:
             result["video"] = recorded
+    # What the run read and wrote, kept for 'pc qual sim export' (see 'keep').
+    keep(request, scene_file, path, result.get("video"))
     if warnings:
         result["warnings"] = warnings
     return result
+
+
+# The scene's own files beside it, as the MJCF exporter names them after it
+# ('export_mjcf.process'): 'scene.xml' writes 'scene_meshes/' and the sidecar
+# 'scene.xml.names.json'.
+MESHES_SUFFIX = "_meshes"
+
+
+def keep(request, scene_file, path, video=None):
+    """Keep what this run read and wrote in PartCAD's record of it, by type, for 'pc qual sim export -t <type>'.
+
+    'mjcf' is the scene MuJoCo was started with as it was handed over - the
+    model, the meshes it refers to and the sidecar of PartCAD's names beside it,
+    so that what is handed out opens in MuJoCo as it is - and 'video' the
+    recording of the run, where one was made. Each is already in the run's
+    directory, which is the record, and is listed rather than copied (PartCAD's
+    'record'). The types kept, sorted; none where PartCAD asked for no record.
+    """
+    import record
+
+    kept = record.Record(request)
+    if not kept:
+        return []
+    kept.keep("mjcf", scene_file)
+    meshes = os.path.join(
+        os.path.dirname(os.path.abspath(scene_file)), os.path.splitext(os.path.basename(scene_file))[0] + MESHES_SUFFIX
+    )
+    if os.path.isdir(meshes):
+        kept.keep("mjcf", meshes)
+    try:
+        import naming
+
+        sidecar = naming.sidecar_path(scene_file)
+    except (ImportError, AttributeError):
+        sidecar = None
+    if sidecar and os.path.isfile(sidecar):
+        kept.keep("mjcf", sidecar)
+    if video:
+        recording = video if os.path.isabs(video) else os.path.join(path, video)
+        if os.path.isfile(recording):
+            kept.keep("video", recording)
+    kept.write()
+    return sorted(kept.kept)

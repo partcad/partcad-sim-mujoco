@@ -467,6 +467,28 @@ drawn last, inside what is left of the run's budget, and one that would not be
 finished in time is given up, as is one that cannot be drawn or encoded on
 this machine, with a warning saying why.
 
+## What a run keeps
+
+A run also keeps what it read and wrote, for the next tool, in PartCAD's record of the run - the directory
+the scene was exported into - by type:
+
+| type | what it is |
+| --- | --- |
+| `mjcf` | the scene MuJoCo was started with: the model, the meshes it refers to (`<scene>_meshes/`) and the sidecar of PartCAD's names beside it (`<scene>.names.json`) |
+| `video` | the recording of the run, where one was asked for (see [Video](#video)) |
+
+```shell
+pc qual sim export -t mjcf :block        # block.<simulation>.mjcf/: the model, its meshes, its names
+pc qual sim export -t video -O out :block
+```
+
+Each is handed out exactly as the run had it, so the `mjcf` directory opens in MuJoCo's own viewer as it is -
+the model refers to its meshes by the names it was written with. `keeps:` on the `simulation:` declaration says
+the same two types, so a type it does not keep is refused before anything runs, naming the ones it does. The
+record is cached with the run, so exporting a run that has not changed runs nothing. It takes a PartCAD whose
+sandbox has the record writer: this package's `partcad:` floor, 0.10.86. A simulation has no verdicts of
+PartCAD's to share: whether it held is its `validation:`, which PartCAD evaluates.
+
 ## Parameters
 
 Set any of these as fields of the simulation (per package), or in the `params:`
@@ -731,6 +753,9 @@ against the sandbox contract that lives there — `ocp_serialize`, `urdf_common`
 way a sandbox does. CI installs it from PartCAD's `devel` branch, so that a
 change to that contract fails here before it is released.
 It needs no MuJoCo, because reading and writing a model do not involve one.
+
+`test_keeps.py` checks what a run keeps for `pc qual sim export`, and that the declaration says the same
+types. It needs `partcad` with its record writer, and no MuJoCo.
 
 `test_names.py` checks MJCF's naming rules and the sidecar the export writes,
 and runs a scene with a body called `world` and a pendulum whose arm is called
