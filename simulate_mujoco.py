@@ -1158,6 +1158,85 @@ def take_snapshots(path, snapshot, scenes, warnings):
         return {}
 
 
+def feed_producer(request):
+    """The poses feed PartCAD asked for, as a producer of it ('feed'), or None where it asked for none.
+
+    A PartCAD that draws a run itself asks for the poses of its bodies instead of
+    pictures (its 'feed: poses' on this package's declaration): where every body
+    is, at the feed's rate, written as the run goes so that PartCAD takes each
+    frame while MuJoCo is still stepping. One from before feeds has no 'feed'
+    module to import and asks for none, and is answered with the pictures and
+    the video it asked for, drawn here, as it always was.
+    """
+    try:
+        import feed
+    except ImportError:
+        return None
+    producer = feed.Producer(request)
+    return producer if producer.active else None
+
+
+def added_to_scene(mujoco, model):
+    """What the exporter added to the scene PartCAD wrote, for the manifest: what MuJoCo saw that PartCAD did not.
+
+    The ground plane - a plane geom of the world body, its point and its normal
+    in millimetres in the world frame - and the lights ('add_ground_plane',
+    'add_light' in 'export_mjcf.py'); and each height field the exporter made
+    of a shape that PartCAD has as the shape itself ('hfield_asset').
+    """
+    added = []
+    for geom in range(model.ngeom):
+        kind = int(model.geom_type[geom])
+        if kind == int(mujoco.mjtGeom.mjGEOM_PLANE) and int(model.geom_bodyid[geom]) == 0:
+            w, x, y, z = (float(v) for v in model.geom_quat[geom])
+            # The plane's normal is its frame's Z, turned by the geom's orientation.
+            normal = [2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)]
+            added.append(
+                {
+                    "kind": "plane",
+                    "origin": [float(v) * MM_PER_M for v in model.geom_pos[geom]],
+                    "normal": normal,
+                    "name": mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, geom) or "plane",
+                }
+            )
+        elif kind == int(mujoco.mjtGeom.mjGEOM_HFIELD):
+            added.append({"kind": "heightfield", "name": mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, geom)})
+    for light in range(model.nlight):
+        added.append({"kind": "light", "name": mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_LIGHT, light) or "light"})
+    return added
+
+
+def poses(mujoco, model, data, names=AS_WRITTEN):
+    """Where every body is right now, by PartCAD's names: 'snapshot''s bodies, and nothing worked out besides."""
+    return {
+        body_name(mujoco, model, index, names): {
+            "pos": [float(v) * MM_PER_M for v in data.xpos[index]],
+            "quat": [float(v) for v in data.xquat[index]],
+        }
+        for index in range(1, model.nbody)
+    }
+
+
+def joint_values(mujoco, model, data, names=AS_WRITTEN):
+    """Each hinge's and slider's position now, by PartCAD's names, out of 'qpos': what a frame says of the joints."""
+    found = {}
+    for joint in range(model.njnt):
+        # As numbers: a numpy integer is not 'in' a tuple of MuJoCo's enums, though it equals one.
+        kind = int(model.jnt_type[joint])
+        if kind not in (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)):
+            continue
+        name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, joint) or "joint_%d" % joint
+        value = float(data.qpos[model.jnt_qposadr[joint]])
+        found[names.joint(name)] = value * MM_PER_M if kind == int(mujoco.mjtJoint.mjJNT_SLIDE) else value
+    return found
+
+
+def feed_frame(producer, mujoco, model, data, names):
+    """Write the frame due by now, if one is: where every body is, and each joint's position."""
+    if producer is not None and producer.due(data.time):
+        producer.frame(data.time, poses(mujoco, model, data, names), joint_values(mujoco, model, data, names) or None)
+
+
 class Film:
     """The video PartCAD asked for, as the run goes: where every geom was at each frame's instant.
 
@@ -1328,6 +1407,20 @@ def run(mujoco, path, request, started, console):
     film = Film(mujoco, model, request["video"], duration, warnings) if request.get("video") else None
     if film is not None:
         film.watch(data)
+    # The poses PartCAD would like instead, frame by frame, written as the run
+    # goes - whether or not a video was asked for: PartCAD draws the run itself
+    # from them. What the exporter added is said first, so that what is drawn
+    # is what MuJoCo saw, and so is what this run was.
+    producer = feed_producer(request)
+    if producer is not None:
+        producer.manifest(
+            list(before["bodies"]),
+            added_to_scene(mujoco, model),
+            timestep=float(model.opt.timestep),
+            gravity=[float(v) for v in model.opt.gravity],
+            duration=duration,
+        )
+        feed_frame(producer, mujoco, model, data, names)
 
     trace = []
     next_sample = duration / (samples + 1) if samples > 0 else None
@@ -1346,6 +1439,7 @@ def run(mujoco, path, request, started, console):
         guard.check(steps, data.time, duration)
         if film is not None:
             film.watch(data)
+        feed_frame(producer, mujoco, model, data, names)
         if next_sample is not None and data.time >= next_sample:
             trace.append(snapshot(mujoco, model, data, scratch, names, loads, centres))
             next_sample += duration / (samples + 1)
@@ -1403,11 +1497,32 @@ def run(mujoco, path, request, started, console):
         recorded = film.record(path, guard.deadline, warnings)
         if recorded:
             result["video"] = recorded
-    # What the run read, kept for 'pc qual sim export' (see 'keep').
-    keep(request, scene_file, warnings)
+    # What the run read, kept for 'pc qual sim export' (see 'keep'), with what
+    # it ran under that the file does not say.
+    keep(request, scene_file, warnings, ran={"timestep": float(model.opt.timestep), "gravity": list(model.opt.gravity)})
     if warnings:
         result["warnings"] = warnings
     return result
+
+
+def ran_with(scene_file, ran, warnings=None):
+    """Write the time step and the gravity a run used into its model's '<option>', as MuJoCo reads them back."""
+    from xml.etree import ElementTree
+
+    try:
+        tree = ElementTree.parse(scene_file)
+    except (OSError, ElementTree.ParseError) as e:
+        if warnings is not None:
+            warnings.append("the scene kept could not be told what the run used: %s" % e)
+        return
+    root = tree.getroot()
+    option = root.find("option")
+    if option is None:
+        option = ElementTree.Element("option")
+        root.insert(0, option)
+    option.set("timestep", repr(float(ran["timestep"])))
+    option.set("gravity", " ".join(repr(float(v)) for v in ran["gravity"]))
+    tree.write(scene_file, encoding="utf-8", xml_declaration=False)
 
 
 # The attributes MuJoCo reads a file from, on the elements it reads them on,
@@ -1516,7 +1631,7 @@ def referenced(scene_file):
     return found
 
 
-def keep(request, scene_file, warnings=None):
+def keep(request, scene_file, warnings=None, ran=None):
     """Keep the scene MuJoCo was started with in PartCAD's record of the run, as 'mjcf', for 'pc qual sim export'.
 
     The model, each file it refers to beside it ('referenced': the meshes,
@@ -1535,6 +1650,13 @@ def keep(request, scene_file, warnings=None):
     kept = record.Record(request)
     if not kept:
         return []
+    if ran:
+        # The time step and the gravity the run used, which it set in memory
+        # over what the file says ('run_parameters', a 'gravity' parameter):
+        # written into the file kept, so that what opens in MuJoCo is what ran.
+        # Its starting state is the file's already - its 'start' keyframe
+        # where the exporter wrote one ('write_keyframe').
+        ran_with(scene_file, ran, warnings)
     kept.keep("mjcf", scene_file)
     base = os.path.dirname(os.path.abspath(scene_file))
 

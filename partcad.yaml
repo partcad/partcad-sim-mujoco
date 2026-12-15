@@ -492,6 +492,12 @@ simulation:
       # What lets the run report every body and joint under PartCAD's name
       # rather than the one MJCF had to write it under; see `names_file` above.
       names_file: true
+    # What the run hands over for PartCAD to draw it with: where every body is,
+    # frame by frame, as it runs ('feed_producer'). A PartCAD that reads this
+    # asks for that instead of pictures, and draws the run itself, from any
+    # viewpoint and at any size, afterwards; one from before it asks for the
+    # pictures and the video, which this plugin still draws.
+    feed: poses
     # What a run keeps, by type, for 'pc qual sim export -t <type>': each as the
     # run had it, byte for byte. Declared here so that an export knows which
     # types it can ask for before anything runs ('simulate_mujoco.keep'). The
