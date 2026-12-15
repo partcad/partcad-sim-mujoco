@@ -1404,61 +1404,130 @@ def run(mujoco, path, request, started, console):
         if recorded:
             result["video"] = recorded
     # What the run read, kept for 'pc qual sim export' (see 'keep').
-    keep(request, scene_file)
+    keep(request, scene_file, warnings)
     if warnings:
         result["warnings"] = warnings
     return result
 
 
-# Which directory a file an MJCF element names is under, as '<compiler>' says:
-# 'meshdir' for what a mesh, a skin or a height field reads, 'texturedir' for a
-# texture, and 'assetdir' for both where the other is not given. Anything else --
-# an '<include>' -- is relative to the model itself.
-ASSET_DIRECTORIES = {"mesh": "meshdir", "skin": "meshdir", "hfield": "meshdir", "texture": "texturedir"}
+# The attributes MuJoCo reads a file from, on the elements it reads them on,
+# and the '<compiler>' attribute naming the directory each is under ('assetdir'
+# where that one is not given; None: the model's own directory). A 'file' on any
+# other element is nothing MuJoCo opens - '<body file="run.mp4"/>' kept the
+# recording - and a cube texture's six faces are files of their own.
+FILE_ATTRIBUTES = {
+    "mesh": (("file",), "meshdir"),
+    "skin": (("file",), "meshdir"),
+    "hfield": (("file",), "meshdir"),
+    "flexcomp": (("file",), "meshdir"),
+    "texture": (("file", "fileright", "fileleft", "fileup", "filedown", "filefront", "fileback"), "texturedir"),
+    "include": (("file",), None),
+    "model": (("file",), None),
+}
+
+# How deep '<include>' is followed, each file once.
+INCLUDE_DEPTH = 8
+
+
+def _elements(scene_file):
+    """Every element of the model in document order, an '<include>' followed where it is (once, through no link)."""
+    from xml.etree import ElementTree
+
+    base = os.path.dirname(os.path.abspath(scene_file))
+    seen = set()
+
+    def walk(path, depth):
+        seen.add(os.path.realpath(path))
+        for element in ElementTree.parse(path).getroot().iter():
+            yield element
+            if element.tag != "include" or depth >= INCLUDE_DEPTH:
+                continue
+            name = element.get("file")
+            relative = _inside(name, "")
+            if relative is None:
+                continue
+            included = os.path.join(base, relative)
+            if _link_on_the_way(base, relative) or not os.path.isfile(included):
+                continue
+            if os.path.realpath(included) in seen:
+                continue
+            try:
+                yield from walk(included, depth + 1)
+            except ElementTree.ParseError:
+                continue
+
+    return list(walk(scene_file, 0))
+
+
+def _inside(name, under):
+    """'name' under 'under', relative to the model's directory, or None where it is no path inside it."""
+    if not name:
+        return None
+    relative = os.path.normpath(os.path.join(under or "", name))
+    if os.path.isabs(relative) or relative == os.pardir or relative.startswith(os.pardir + os.sep):
+        return None
+    if relative in (os.curdir, ""):
+        return None
+    return relative
+
+
+def _link_on_the_way(base, relative):
+    """The first part of 'relative' below 'base' that is a link, as a path relative to 'base'; None where none is."""
+    path = base
+    walked = []
+    for part in relative.split(os.sep):
+        path = os.path.join(path, part)
+        walked.append(part)
+        if os.path.islink(path):
+            return os.path.join(*walked)
+    return None
 
 
 def referenced(scene_file):
-    """What the scene refers to beside it: each entry of its directory a 'file' attribute reaches, in order.
+    """The files the scene refers to beside it, each by its path relative to the model's directory, in order.
 
-    The entry is the first part of the path -- a file, or the directory holding
-    one -- since that is what has to travel with the model for it to open. Read
-    from the model rather than assumed: the exporter writes its meshes under
-    '<stem>_meshes/' unless told otherwise, and a package that re-tunes the
-    export for its own scenes is read above this one's ('simulation._scene_export'),
-    so its 'mesh_dir' reaches the scene a simulation is handed. A path that
-    leaves the model's directory is not the scene's to keep.
+    What MuJoCo reads a file from (FILE_ATTRIBUTES), resolved as it resolves
+    them: under '<compiler meshdir>' or 'texturedir', or 'assetdir' where
+    those are not given, with every '<compiler>' of the model merged - MuJoCo
+    reads them all, and a later one's attribute wins - and an '<include>'
+    followed. Read from the model rather than assumed: the exporter writes its
+    meshes under '<stem>_meshes/' unless told otherwise, and a package that
+    re-tunes the export for its own scenes is read above this one's
+    ('simulation._scene_export'), so its 'mesh_dir' reaches the scene a
+    simulation is handed. A path that leaves the model's directory is not the
+    scene's to keep.
     """
-    from xml.etree import ElementTree
-
-    root = ElementTree.parse(scene_file).getroot()
-    compiler = root.find("compiler")
-    entries = []
-    for element in root.iter():
-        name = element.get("file")
-        if not name:
+    elements = _elements(scene_file)
+    compiler = {}
+    for element in elements:
+        if element.tag == "compiler":
+            compiler.update(element.attrib)
+    found = []
+    for element in elements:
+        spec = FILE_ATTRIBUTES.get(element.tag)
+        if spec is None:
             continue
-        under = ""
-        key = ASSET_DIRECTORIES.get(element.tag)
-        if key and compiler is not None:
-            under = compiler.get(key) or compiler.get("assetdir") or ""
-        relative = os.path.normpath(os.path.join(under, name))
-        if os.path.isabs(relative) or relative == os.pardir or relative.startswith(os.pardir + os.sep):
-            continue
-        entry = relative.split(os.sep)[0]
-        if entry not in entries:
-            entries.append(entry)
-    return entries
+        attributes, directory = spec
+        under = (compiler.get(directory) or compiler.get("assetdir") or "") if directory else ""
+        for attribute in attributes:
+            relative = _inside(element.get(attribute), under)
+            if relative is not None and relative not in found:
+                found.append(relative)
+    return found
 
 
-def keep(request, scene_file):
+def keep(request, scene_file, warnings=None):
     """Keep the scene MuJoCo was started with in PartCAD's record of the run, as 'mjcf', for 'pc qual sim export'.
 
-    The model, what it refers to beside it ('referenced': the meshes, wherever
-    the export put them) and the sidecar of PartCAD's names, so that what is
+    The model, each file it refers to beside it ('referenced': the meshes,
+    wherever the export put them, each under its own path and nothing else of
+    the directory it is in) and the sidecar of PartCAD's names, so that what is
     handed out opens in MuJoCo as it is. All of it is already in the run's
     directory, which is the record, and is listed rather than copied (PartCAD's
     'record'). Nothing else: a recording is a view for a person, which PartCAD
-    hands out itself, not data for the next tool. The types kept, sorted; none
+    hands out itself, not data for the next tool. A file reached through a link
+    is not kept - a record keeps no link - and is said, into 'warnings', rather
+    than failing a run that has already happened. The types kept, sorted; none
     where PartCAD asked for no record.
     """
     import record
@@ -1468,16 +1537,28 @@ def keep(request, scene_file):
         return []
     kept.keep("mjcf", scene_file)
     base = os.path.dirname(os.path.abspath(scene_file))
-    for entry in referenced(scene_file):
-        if os.path.exists(os.path.join(base, entry)):
-            kept.keep("mjcf", os.path.join(base, entry))
+
+    def keep_one(relative):
+        link = _link_on_the_way(base, relative)
+        if link is not None:
+            if warnings is not None:
+                warnings.append(
+                    "'%s' is not kept with the scene for 'pc qual sim export': %s is a link, which a record does "
+                    "not keep" % (relative.replace(os.sep, "/"), link.replace(os.sep, "/"))
+                )
+            return
+        if os.path.isfile(os.path.join(base, relative)):
+            kept.keep("mjcf", os.path.join(base, relative))
+
+    for relative in referenced(scene_file):
+        keep_one(relative)
     try:
         import naming
 
         sidecar = naming.sidecar_path(scene_file)
     except (ImportError, AttributeError):
         sidecar = None
-    if sidecar and os.path.isfile(sidecar):
-        kept.keep("mjcf", sidecar)
+    if sidecar and os.path.lexists(sidecar):
+        keep_one(os.path.relpath(sidecar, base))
     kept.write()
     return sorted(kept.kept)
