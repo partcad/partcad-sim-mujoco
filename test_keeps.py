@@ -139,7 +139,21 @@ def test_without_a_record_nothing_is_kept(tmp_path):
 def test_what_a_run_keeps_is_what_partcad_yaml_declares():
     declared = yaml.safe_load(open(os.path.join(HERE, "partcad.yaml")))
     assert sorted(declared["simulation"]["mujoco"]["keeps"]) == ["mjcf"]
-    assert declared["partcad"] == ">=0.10.96"
+
+
+def test_partcad_floor_is_one_lower_bound_set_when_partcad_s_change_is_released():
+    """The release with what this needs is the one PartCAD's change is merged as, and is set then, as the last step.
+
+    Until then the floor is one a checkout of that change satisfies, and no
+    number here pins it: a number in a test is one more place to forget.
+    """
+    import re
+
+    with open(os.path.join(HERE, "partcad.yaml"), encoding="utf-8") as f:
+        text = f.read()
+    assert re.fullmatch(r">=\d+\.\d+\.\d+", yaml.safe_load(text)["partcad"])
+    said = " ".join(line.lstrip("# ") for line in text[: text.index("\npartcad:")].splitlines()[-8:])
+    assert "set when PartCAD's change is released" in " ".join(said.split())
 
 
 # --- S4 of the review: the files the model reads, and nothing else ----------------------

@@ -83,14 +83,13 @@ desc: Reading, writing, opening and simulating a MuJoCo model, in MJCF.
 # this does not require it -- and a branch other packages track must not raise
 # what it requires.
 #
-# What a run keeps, and the poses it hands over, do require it: 0.10.96 is the
-# release whose sandbox has the record writer ('record') the simulation keeps its
-# scene with and the feed ('feed') its poses go into, and which reads 'keeps:'
-# and 'feed:' below - for 'pc qual sim export' and 'pc qual sim render'. 0.10.86
-# to 0.10.95 were published without any of it, and an older one has no such
-# module to import. So this branch reaches the one other packages track only
-# once that release is published, and the number is checked again when it
-# merges: a release cut before then moves it.
+# What a run keeps, and the poses it hands over, do require it: the release
+# whose sandbox has the record writer ('record') and the feed ('feed'), and
+# which reads 'keeps:' and 'feed:' below, for 'pc qual sim export' and 'pc qual
+# sim render'. That is the release PartCAD's change is merged as, and the number
+# is set when PartCAD's change is released, as the last step. Until then it is
+# a floor a checkout of that change satisfies (one with changes counts as the
+# release after its version); 0.10.96 itself was published without them.
 partcad: ">=0.10.96"
 
 docs:
