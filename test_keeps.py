@@ -139,7 +139,7 @@ def test_without_a_record_nothing_is_kept(tmp_path):
 def test_what_a_run_keeps_is_what_partcad_yaml_declares():
     declared = yaml.safe_load(open(os.path.join(HERE, "partcad.yaml")))
     assert sorted(declared["simulation"]["mujoco"]["keeps"]) == ["mjcf"]
-    assert declared["partcad"] == ">=0.10.86"
+    assert declared["partcad"] == ">=0.10.96"
 
 
 # --- S4 of the review: the files the model reads, and nothing else ----------------------

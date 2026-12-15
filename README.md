@@ -505,7 +505,7 @@ time step and the gravity the run used (`ran_with`). Where it starts is the file
 where the exporter wrote one. Nothing else is kept: a recording is a view for a person, which PartCAD hands out itself,
 not data for the next tool. `keeps:` on the `simulation:` declaration says the same, so any other type is refused
 before anything runs. The record is cached with the run, so exporting a run that has not changed runs nothing.
-It takes a PartCAD whose sandbox has the record writer: this package's `partcad:` floor, 0.10.86. A simulation
+It takes a PartCAD whose sandbox has the record writer: this package's `partcad:` floor, 0.10.96. A simulation
 has no verdicts of PartCAD's to share: whether it held is its `validation:`, which PartCAD evaluates.
 
 ## Parameters
