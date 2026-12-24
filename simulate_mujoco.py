@@ -1387,6 +1387,8 @@ def run(mujoco, path, request, started, console):
         # MuJoCo's own units, the way 'gravity' beside it is in m/s^2. Left out
         # for a run in a vacuum, which is what a result has always meant.
         result["medium"] = {"density": float(model.opt.density), "viscosity": float(model.opt.viscosity)}
+        if any(model.opt.wind):
+            result["medium"]["velocity"] = [float(each) for each in model.opt.wind]
     if trace:
         result["samples"] = trace
     if loads and names.parts:

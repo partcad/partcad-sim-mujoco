@@ -1135,6 +1135,60 @@ def test_the_volume_is_not_reported_as_a_property_mjcf_cannot_state(export_mjcf,
     assert result["unsupported"] == []
 
 
+def test_a_medium_that_moves_is_a_wind(export_mjcf, tmp_path):
+    def option(**medium):
+        _result, mujoco = exported(
+            export_mjcf, tmp_path / "a.xml", one_cube(), world={"medium": medium}, properties=resolved(ALUMINIUM_CUBE)
+        )
+        return mujoco.find("option")
+
+    air = {"material": "//p:air", "density": 1.225}
+    assert option(**air, velocity=[8.0, 0.0, -0.5]).get("wind") == "8 0 -0.5"
+    # Still air is written as it always was, and nothing is nowhere to blow in.
+    assert option(**air).get("wind") is None and option(**air, velocity=[0.0, 0.0, 0.0]).get("wind") is None
+    assert option(material="//p:nothing", velocity=[8.0, 0.0, 0.0]).get("wind") is None
+
+
+def test_a_wind_takes_a_cube_along_as_its_drag_has_it(export_mjcf, tmp_path, monkeypatch):
+    """With no weight and no floor in it, by the arithmetic: x = V t - ln(1 + k V t) / k, for k = rho A / (2 m)."""
+    pytest.importorskip("mujoco")
+    import math
+
+    import simulate_mujoco
+
+    monkeypatch.setattr(export_mjcf, "write_mesh", mesh_copied_from(STL_EXAMPLE))
+    mass, wind, time = 0.0005, 20.0, 2.0
+    moment = mass * 0.01**2 / 6.0
+    physics = {
+        "volume": 1000.0,
+        "mass": mass,
+        "centerOfMass": [5.0, 5.0, 5.0],
+        "inertia": {"ixx": moment, "iyy": moment, "izz": moment, "ixy": 0.0, "ixz": 0.0, "iyz": 0.0},
+    }
+    path = tmp_path / "blown.xml"
+    root = {
+        "name": "//p:sky",
+        "label": "sky",
+        "kind": "scene",
+        "assembly": [envelope("//p:cube", "cube", b"CUBE", [[0.0, 0.0, 500.0], [0.0, 0.0, 1.0], 0.0])],
+    }
+    exported(
+        export_mjcf,
+        path,
+        root,
+        static=False,
+        properties={"//p:cube": {"physics": physics}},
+        world={"gravity": [0.0, 0.0, 0.0], "medium": {"density": 1.225, "velocity": [wind, 0.0, 0.0]}},
+    )
+    result = simulate_mujoco.process(str(tmp_path), {"scene_file": str(path), "duration": time})
+    moved = [result["after"]["bodies"]["cube"]["pos"][k] - result["before"]["bodies"]["cube"]["pos"][k] for k in range(3)]
+    slow = 0.5 * 1.225 * 0.01**2 / mass
+    expected = wind * time - math.log(1 + slow * wind * time) / slow
+    assert moved[0] == pytest.approx(expected * 1000.0, rel=0.01)
+    assert abs(moved[1]) < 1.0 and abs(moved[2]) < 1.0
+    assert result["medium"]["velocity"] == [wind, 0.0, 0.0]
+
+
 def test_a_fluid_with_no_density_drags_but_does_not_buoy(export_mjcf, tmp_path):
     medium = {"material": "//p:honey", "viscosity": 10.0}
     _result, mujoco = exported(

@@ -660,6 +660,7 @@ converted on the way:
 | `gravity` (m/s²) | `<option gravity>` (m/s²) |
 | the medium's `density` (kg/m³) | `<option density>` (kg/m³) |
 | the medium's `viscosity` (Pa·s) | `<option viscosity>` (Pa·s) |
+| the medium's `velocity` (m/s, the scene's frame) | `<option wind>` (m/s) |
 | the medium's `density` again | each body's `gravcomp`: ρ_fluid · V / m |
 | where the body displaces it | `<custom><numeric name="partcad:centre_of_buoyancy:<body>">`: the centre of buoyancy, m, in the body's frame |
 
@@ -675,12 +676,21 @@ which is what MuJoCo recommends wherever velocity-dependent forces act. A scene
 that states neither gets exactly the `<option>` it always did — MuJoCo's own
 gravity, in a vacuum.
 
+**A medium that moves**, a wind or a current, is `medium: {material: ..., velocity: [8, 0, 0]}`, on a PartCAD that has
+one. The drag of each body is then of how fast it goes through the fluid, and not over the ground: something light on a floor
+is blown along it, and something in the air comes to go as fast as the wind. It is one speed at every place, with no gusts
+in it and none of it held off by what stands upwind; a wind that is slower near the ground (`profile:`) is refused, by
+PartCAD, since this does not say it reads one.
+
 **What MuJoCo models, and what it does not.** `<option density viscosity>` turns
 on MuJoCo's [passive fluid model](https://mujoco.readthedocs.io/en/stable/computation/fluid.html)
 in its default, *inertia-box* form: each body is taken to be the box with its
 mass and inertia, and the fluid resists its motion with a drag quadratic in its
 speed (from the density) and a Stokes resistance linear in it (from the
-viscosity), with the matching torques. That model has **no buoyancy** at all —
+viscosity), with the matching torques. The first of those is a drag coefficient of 1
+on that box, whatever the body's own shape is, so what a wind pushes a chair with is
+an order of size: `domain: around` of a `cfd:` is where it is worked out. That model
+has **no buoyancy** at all —
 a block of foam would sink, only slower — so this package adds it, through
 MuJoCo's own `gravcomp`: an upward force at the body's centre of mass of that
 fraction of its weight, which MuJoCo's documentation calls "a buoyancy effect"

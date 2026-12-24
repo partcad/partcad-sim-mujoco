@@ -477,6 +477,11 @@ simulation:
     # this script is started, so this is what decides which exporter runs rather
     # than anything the script says at runtime.
     format: mjcf
+    # What a scene may state that not every engine reads: a `medium:` that moves
+    # (`{material: ..., velocity: [8, 0, 0]}`), which is MuJoCo's `<option wind>`.
+    # A PartCAD that has such a medium refuses it to an engine that does not say
+    # so; an older one hands this over as a parameter nothing reads.
+    reads: [wind]
     # How that export is asked for -- every free body free to move, the
     # opposite of what a file written to be looked at says, for the reason
     # `static` gives above. It is stated here, by the plugin, because the plugin
