@@ -682,6 +682,34 @@ is blown along it, and something in the air comes to go as fast as the wind. It 
 in it and none of it held off by what stands upwind; a wind that is slower near the ground (`profile:`) is refused, by
 PartCAD, since this does not say it reads one.
 
+**What a flow was worked out to do** takes the place of that drag for one body, where the scenario says `aero:` (on a
+PartCAD that has it):
+
+```yaml
+parts:
+  glider:
+    cfd:
+      polar: {domain: around, medium: :air, stream: {speed: 9, pitch: [-10, -5, 0, 5, 10]}, implementation: ...}
+    multibody:
+      glides:
+        scene: :sky                    # with a `medium:`
+        aero: {from: cfd/polar}        # `body:` as well, where more than one body is free to move
+        validation: after["time"] > 1
+```
+
+PartCAD asks `cfd/polar` first and hands over a force and a moment over the pressure of the stream for each side it was
+asked from. At every step they are taken for the stream the body meets — the wind less the velocity of its centre of
+mass, in the object's own frame, on a straight line between the two nearest sides — and applied where the moments are
+about. A reading's `loads` has them as `stream`. So a wing lifts and a body turns the way its own shape has it. What it
+is not:
+
+* **It is what a body that stands still feels.** What the air does to a body because it *turns* is in no such table: the
+  resistance of MuJoCo's box is kept for that, which is an order of size. A tail damps a pitching glider more than it.
+* **Past the last side of the sweep** the nearest is taken, and a warning says for how much of the run that was. A
+  sweep of `pitch` alone knows nothing of a body that yaws.
+* **The coefficients are of the speed they were worked out at.** A run at a tenth of it has them all the same.
+* **The force is applied a step at a time, explicitly**: something very light and very large needs a smaller `timestep`.
+
 **What MuJoCo models, and what it does not.** `<option density viscosity>` turns
 on MuJoCo's [passive fluid model](https://mujoco.readthedocs.io/en/stable/computation/fluid.html)
 in its default, *inertia-box* form: each body is taken to be the box with its

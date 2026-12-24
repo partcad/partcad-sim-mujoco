@@ -1,0 +1,169 @@
+#
+# PartCAD, 2026
+#
+# Licensed under Apache License, Version 2.0.
+#
+"""A body pushed as a flow around it was worked out to (`request["aero"]`, `Pushed` in 'simulate_mujoco.py').
+
+Every number here is of an equation with a closed answer, in a model written by hand.
+"""
+
+import math
+import os
+import sys
+
+import pytest
+
+pytest.importorskip("mujoco")
+pc = pytest.importorskip("partcad")
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.append(os.path.join(os.path.dirname(pc.__file__), "wrappers"))
+pytest.importorskip("aero_table")
+
+import simulate_mujoco  # noqa: E402
+
+RHO, G = 1.2, 9.81
+MODEL = """
+<mujoco>
+  <option timestep="0.002" gravity="0 0 %(gravity)s" density="%(density)s" viscosity="1.8e-05"
+          integrator="implicitfast" wind="%(wind)s"/>
+  <worldbody>
+    <body name="ball" pos="1 2 100" quat="%(quat)s">
+      <freejoint/>
+      <inertial pos="%(com)s" mass="0.1" diaginertia="0.002 0.003 0.004"/>
+      <geom type="sphere" size="0.01" mass="0" contype="0" conaffinity="0"/>
+    </body>
+    %(more)s
+  </worldbody>
+</mujoco>
+"""
+SIDES = [[1.0, 0, 0], [-1.0, 0, 0], [0, 1.0, 0], [0, -1.0, 0], [0, 0, 1.0], [0, 0, -1.0]]
+
+
+def aero(force, moment=lambda each: [0.0] * 3, sides=SIDES, **more):
+    """A table of what 'force' and 'moment' make of each side, for an object that stands where the ball does."""
+    return {
+        "from": "cfd/polar of //p:ball",
+        "body": None,
+        "placement": [[1000.0, 2000.0, 100000.0], [0.0, 0.0, 1.0], 0.0],
+        "point": [0.0, 0.0, 0.0],
+        "speed": 10.0,
+        "directions": sides,
+        "force": [force(each) for each in sides],
+        "moment": [moment(each) for each in sides],
+        **more,
+    }
+
+
+@pytest.fixture
+def run(tmp_path):
+    def run(table, duration=1.0, gravity=0.0, wind="0 0 0", com="0 0 0", quat="1 0 0 0", more="", **asked):
+        path = tmp_path / "model.xml"
+        stated = {"gravity": gravity, "wind": wind, "com": com, "quat": quat, "more": more, "density": RHO}
+        path.write_text(MODEL % stated, encoding="utf-8")
+        request = {"scene_file": str(path), "duration": duration, "aero": table, **asked}
+        return simulate_mujoco.process(str(tmp_path), request)
+
+    return run
+
+
+def moved(result, name="ball"):
+    before, after = (result[when]["bodies"][name]["pos"] for when in ("before", "after"))
+    return [(b - a) / 1000.0 for a, b in zip(before, after)]
+
+
+def test_it_falls_as_the_drag_of_the_table_has_it_and_not_as_mujoco_s_own_box(run):
+    """h = vt^2/g ln cosh(g t / vt): with the table's 0.05 m^2 in the place of what MuJoCo's box shows the air."""
+    area, time = 0.05, 3.0
+    result = run(aero(lambda each: [area * x for x in each]), time, gravity=-G)
+    terminal = math.sqrt(2 * 0.1 * G / (RHO * area))
+    fallen = terminal**2 / G * math.log(math.cosh(G * time / terminal))
+    assert moved(result) == pytest.approx([0, 0, -fallen], rel=2e-3, abs=1e-3)
+    # With none, MuJoCo's own is what slows it: a box of its inertia, 0.55 m by 0.42 m by 0.24 m.
+    terminal = math.sqrt(2 * 0.1 * G / (RHO * math.sqrt(0.3) * math.sqrt(0.18)))
+    fallen = terminal**2 / G * math.log(math.cosh(G * time / terminal))
+    assert moved(run(None, time, gravity=-G))[2] == pytest.approx(-fallen, rel=0.01)
+    assert "warnings" not in result or not any("cfd/polar" in each for each in result["warnings"])
+
+
+def test_a_table_that_pushes_with_nothing_leaves_it_to_fall(run):
+    result = run(aero(lambda each: [0.0, 0.0, 0.0]), 2.0, gravity=-G)
+    assert moved(result)[2] == pytest.approx(-0.5 * G * 4.0, rel=2e-3)
+
+
+def test_what_is_across_the_stream_lifts_it(run):
+    """A wind along X, on a body the table lifts and does not drag: the start of its rise is F t^2 / 2m."""
+    result = run(aero(lambda each: [0.0, 0.0, 0.02 * each[0]]), 0.1, wind="10 0 0")
+    lift = 0.5 * RHO * 100 * 0.02
+    # As it rises, it meets the stream from a little above, and has a little less of it.
+    assert moved(result) == pytest.approx([0, 0, lift * 0.1**2 / 0.2], rel=0.03, abs=1e-6)
+
+
+def test_the_table_is_in_the_object_s_frame_which_turns_with_it(run):
+    """The body starts turned a quarter about Z, and the object in it another: together they face backwards."""
+    turned = {"placement": [[1000.0, 2000.0, 100000.0], [0.0, 0.0, 1.0], 180.0]}
+    table = aero(lambda each: [0.02 if each[0] < -0.9 else 0.0, 0.0, 0.0], **turned)
+    result = run(table, 0.1, wind="10 0 0", quat="0.70710678 0 0 0.70710678")
+    # The wind goes along the object's -X, where alone it pushes, and along the object's +X: against the wind.
+    # The faster it goes against it the harder: v' = k (10 + v)^2.
+    k = 0.5 * RHO * 0.02 / 0.1
+    assert moved(result) == pytest.approx([math.log(1 - 10 * k * 0.1) / k + 1.0, 0, 0], rel=0.03, abs=1e-6)
+
+
+def test_it_turns_it_about_its_centre_of_mass(run):
+    """A push 0.1 m above the centre of mass and a moment beside it: both turn it, at (r x F + M) / I."""
+    up = {"point": [0.0, 0.0, 300.0]}
+    table = aero(lambda each: [0.002 * each[0], 0, 0], lambda each: [0, 0.0001 * each[0], 0], **up)
+    result = run(table, 0.02, wind="10 0 0", com="0 0 0.2", loads=True)
+    ball = result["before"]["bodies"]["ball"]
+    expected = 0.5 * RHO * 100 * (0.1 * 0.002 + 0.0001) / 0.003
+    assert ball["angacc"][1] == pytest.approx(math.degrees(expected), rel=1e-3)
+    (stream,) = [each for each in ball["loads"] if each["kind"] == "stream"]
+    assert stream["at"] == pytest.approx([1000.0, 2000.0, 100300.0])
+    assert stream["force"] == pytest.approx([0.5 * RHO * 100 * 0.002, 0, 0])
+    assert stream["torque"] == pytest.approx([0, 0.5 * RHO * 100 * 0.0001, 0], abs=1e-9)
+
+
+def test_what_is_said_to_act_on_it_is_what_it_is_accelerated_by(run):
+    result = run(aero(lambda each: [0.05 * x for x in each]), 1.0, gravity=-G, wind="4 0 0", loads=True)
+    for when in ("before", "after"):
+        ball = result[when]["bodies"]["ball"]
+        total = [sum(each["force"][k] for each in ball["loads"]) for k in range(3)]
+        assert total == pytest.approx([0.1 * each for each in ball["acc"]], rel=1e-3, abs=1e-4)
+    assert {each["kind"] for each in ball["loads"]} == {"gravity", "stream"}
+
+
+def test_a_run_past_the_sides_that_were_worked_out_says_for_how_long(run):
+    swept = [[1.0, 0.0, 0.0], [math.cos(0.2), math.sin(0.2), 0.0]]
+    result = run(aero(lambda each: [0.0, 0.0, 0.0], sides=swept), 1.0, gravity=-G)
+    (said,) = [each for each in result["warnings"] if "cfd/polar" in each]
+    assert "100% of the run" in said and "more than 11 degrees" in said
+
+
+OTHER = """<body name="other" pos="5 5 5"><freejoint/><inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/></body>"""
+
+
+def test_its_turning_is_resisted_as_mujoco_s_own_box_resists_it(run):
+    """Turned about Z by one moment whichever way it faces, it comes to the spin that box resists as hard."""
+    table = aero(lambda each: [0.0, 0.0, 0.0], lambda each: [0.0, 0.0, 0.002])
+    result = run(table, 10.0, wind="10 0 0", loads=True)
+    x, y, z = math.sqrt(0.3), math.sqrt(0.18), math.sqrt(0.06)
+    spin = math.sqrt(0.5 * RHO * 100 * 0.002 * 64 / (RHO * z * (x**4 + y**4)))
+    spun = result["after"]["bodies"]["ball"]
+    assert spun["angvel"] == pytest.approx([0, 0, math.degrees(spin)], rel=0.01, abs=1e-6)
+    (stream,) = [each for each in spun["loads"] if each["kind"] == "stream"]
+    assert abs(stream["torque"][2]) < 0.01 * 0.5 * RHO * 100 * 0.002
+
+
+def test_which_body_it_pushes_is_said_where_more_than_one_is_free(run):
+    table = aero(lambda each: [0.05 * x for x in each])
+    with pytest.raises(ValueError, match="the model has 'ball', 'other': name the one"):
+        run(table, more=OTHER)
+    with pytest.raises(ValueError, match="'nobody', which is no body of the model; its bodies are 'ball', 'other'"):
+        run({**table, "body": "nobody"}, more=OTHER)
+    result = run({**table, "body": "ball"}, 1.0, gravity=-G, more=OTHER)
+    assert moved(result)[2] == pytest.approx(-3.515, rel=0.01)
+    # Only of the ball is it known what the air does to it.
+    assert any("the fluid's drag on each body" in each for each in result["warnings"])
