@@ -1181,7 +1181,8 @@ def test_a_wind_takes_a_cube_along_as_its_drag_has_it(export_mjcf, tmp_path, mon
         world={"gravity": [0.0, 0.0, 0.0], "medium": {"density": 1.225, "velocity": [wind, 0.0, 0.0]}},
     )
     result = simulate_mujoco.process(str(tmp_path), {"scene_file": str(path), "duration": time})
-    moved = [result["after"]["bodies"]["cube"]["pos"][k] - result["before"]["bodies"]["cube"]["pos"][k] for k in range(3)]
+    before, after = (result[when]["bodies"]["cube"]["pos"] for when in ("before", "after"))
+    moved = [after[k] - before[k] for k in range(3)]
     slow = 0.5 * 1.225 * 0.01**2 / mass
     expected = wind * time - math.log(1 + slow * wind * time) / slow
     assert moved[0] == pytest.approx(expected * 1000.0, rel=0.01)
