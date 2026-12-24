@@ -499,6 +499,12 @@ simulation:
     # MuJoCo's own timestep unless this says otherwise, in seconds.
     # timestep: 0.002
     #
+    # What a run whose scenario says `aero:` does once the body meets the stream
+    # from outside of what the flow was swept over, where nobody worked out what
+    # it is pushed with: `stop`, with a finding that fails the scenario, or `hold`
+    # what is known at the edge of the sweep, with a warning of for how long.
+    aero_outside: stop
+    #
     # The gravity to run under, in m/s^2, over whatever the model says. No
     # default, for the reason the exporter above has none: the model already
     # carries the scene's gravity, and a default here would replace it in every

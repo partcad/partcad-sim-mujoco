@@ -478,11 +478,27 @@ class Pushed:
     MuJoCo's box resists the body's turning with is there in either case, worked
     out here as MuJoCo does: a flow around a body that stands still says nothing
     of what a member does by turning about itself.
+
+    A stream from outside of what the flow was swept over is one nobody worked
+    a force out for. A run that is pushed by one stops there, with a finding:
+    what the table has is the nearest place's, which may well be of another
+    size and the wrong way. ``params: {aero_outside: hold}`` goes on with that,
+    and says for how much of the run it did.
     """
 
-    def __init__(self, mujoco, model, data, names, aero):
+    # What is too little a push for it to matter where the stream is from, over the body's weight: something at rest in
+    # still air meets it from anywhere.
+    LITTLE = 0.01
+    # What 'aero_outside' may be.
+    STOP, HOLD = "stop", "hold"
+
+    def __init__(self, mujoco, model, data, names, aero, outside=STOP):
         import aero_table
         import numpy
+
+        if outside not in (self.STOP, self.HOLD):
+            raise ValueError("'aero_outside' is '%s' or '%s'; got %r" % (self.STOP, self.HOLD, outside))
+        self.outside, self.margin = outside, aero_table.MARGIN
 
         self.mujoco, self.model = mujoco, model
         self.table = aero_table.Table(aero)
@@ -504,7 +520,13 @@ class Pushed:
         self.asked = [(each, of_the_body(each.center)) for each in self.table.members] or [(self.table, None)]
         self.box = self._box(model.body_inertia[self.body], float(model.body_mass[self.body]))
         self._without_mujoco_s_own()
-        self.off, self.steps, self.away = 0.0, 0, 0
+        # The most each of them is pushed with, over a pressure; and what of a push is worth a thought.
+        self.most = [max(math.sqrt(sum(x * x for x in row)) for row in table.force) for table, _place in self.asked]
+        weight = float(model.body_mass[self.body]) * float(numpy.linalg.norm(model.opt.gravity))
+        self.little = self.LITTLE * weight
+        self.off, self.steps, self.away, self.furthest = 0.0, 0, 0, 0.0
+        # When the run left what was swept, in seconds, where it is to stop there.
+        self.left = None
 
     def _body(self, names, wanted):
         mujoco, model = self.mujoco, self.model
@@ -566,7 +588,7 @@ class Pushed:
         frame, half = axes @ self.turn, 0.5 * float(self.model.opt.density)
         self.at = data.xpos[self.body] + axes @ self.point
         self.force, self.about, self.off = numpy.zeros(3), self._resisted(data, velocity[0:3]), 0.0
-        for table, place in self.asked:
+        for (table, place), most in zip(self.asked, self.most):
             arm = data.xpos[self.body] + axes @ place - center if place is not None else numpy.zeros(3)
             going = velocity[3:6] + numpy.cross(velocity[0:3], arm)
             stream = numpy.array(self.model.opt.wind, dtype=float) - going
@@ -574,24 +596,45 @@ class Pushed:
             pressure = half * float(stream @ stream)
             self.force += pressure * (frame @ force)
             self.about += pressure * (frame @ moment)
-            self.off = max(self.off, off)
+            if pressure * most > self.little:
+                self.off = max(self.off, off)
         self.moment = self.about + numpy.cross(self.at - center, self.force)
         data.xfrc_applied[self.body, 0:3] = self.force
         data.xfrc_applied[self.body, 3:6] += self.moment
 
-    def step(self):
-        """Count a step, and whether the body met the stream from a side nothing near was worked out for."""
+    def step(self, time):
+        """Count a step, and whether the body met the stream from outside of what was swept; whether to go on."""
         self.steps += 1
-        self.away += self.off > self.table.reach
+        if self.off <= self.margin:
+            return True
+        self.away += 1
+        self.furthest = max(self.furthest, self.off)
+        if self.outside == self.STOP:
+            self.left = time
+        return self.left is None
 
     def said(self):
         """The warnings of a run it pushed a body of."""
-        if not self.away:
+        if not self.away or self.left is not None:
             return []
         return [
-            "for %.0f%% of the run the stream met the body more than %.0f degrees from every side '%s' was worked out"
-            " for, and the nearest one was taken: sweep it further to know better"
-            % (max(1.0, 100.0 * self.away / self.steps), self.table.reach, self.of)
+            "for %.0f%% of the run the stream met the body from outside of what '%s' was swept over, by up to %.0f"
+            " degrees, and it was pushed with what is known at the edge of it ('aero_outside: hold'): what it did then"
+            " is not to be relied on" % (max(1.0, 100.0 * self.away / self.steps), self.of, self.furthest)
+        ]
+
+    def findings(self):
+        """Why the run is not to be trusted, where it had to stop."""
+        if self.left is None:
+            return []
+        return [
+            {
+                "severity": "error",
+                "message": "%.3g s into the run the stream met the body %.0f degrees outside of what '%s' was swept over,"
+                " so what it is pushed with from there on is not known, and the run was stopped: sweep 'yaw:' and"
+                " 'pitch:' over every side the body turns to the stream, or go on with what is known at the edge with"
+                " 'params: {aero_outside: hold}'" % (self.left, self.off, self.of),
+            }
         ]
 
 
@@ -1475,7 +1518,9 @@ def run(mujoco, path, request, started, console):
     centres = centres_of_buoyancy(mujoco, model)
     # What a flow around it was worked out to do to one of the bodies, where the
     # scenario says so.
-    pushed = Pushed(mujoco, model, data, names, request["aero"]) if request.get("aero") else None
+    pushed = None
+    if request.get("aero"):
+        pushed = Pushed(mujoco, model, data, names, request["aero"], request.get("aero_outside") or Pushed.STOP)
     # Set before the first reading too, so that 'before' is read under what
     # every later reading is; the loop sets it again every step.
     apply_loads(model, data, centres, pushed)
@@ -1516,7 +1561,9 @@ def run(mujoco, path, request, started, console):
             # where everything is and how fast it goes.
             mujoco.mj_step1(model, data)
             apply_loads(model, data, centres, pushed)
-            pushed.step()
+            if not pushed.step(when):
+                # What pushes it from here is not known. Everything is where this step found it.
+                break
             mujoco.mj_step2(model, data)
         steps += 1
         diverged(mujoco, model, data, when, names)
@@ -1588,4 +1635,7 @@ def run(mujoco, path, request, started, console):
             result["video"] = recorded
     if warnings:
         result["warnings"] = warnings
+    if pushed is not None and pushed.left is not None:
+        result["findings"] = pushed.findings()
+        result["duration"] = pushed.left
     return result

@@ -40,6 +40,8 @@ MODEL = """
 </mujoco>
 """
 SIDES = [[1.0, 0, 0], [-1.0, 0, 0], [0, 1.0, 0], [0, -1.0, 0], [0, 0, 1.0], [0, 0, -1.0]]
+# Every three of them that are next to each other, the last of them twice.
+ALL_OVER = [[x, y, z, z] for x in (0, 1) for y in (2, 3) for z in (4, 5)]
 
 
 def aero(force, moment=lambda each: [0.0] * 3, sides=SIDES, **more):
@@ -53,6 +55,7 @@ def aero(force, moment=lambda each: [0.0] * 3, sides=SIDES, **more):
         "directions": sides,
         "force": [force(each) for each in sides],
         "moment": [moment(each) for each in sides],
+        "between": ALL_OVER if sides is SIDES else [],
         **more,
     }
 
@@ -149,6 +152,7 @@ def test_a_tail_that_swings_meets_the_air_it_swings_into(run):
     # Up at the tail turns the nose down: r x F = -L f about Y.
     moment = [[0.0, -back * slope * each, 0.0] for each in pitches]
     whole = {**aero(lambda each: [0.0] * 3, sides=sides), "force": force, "moment": moment}
+    whole["between"] = [[k, k + 1] for k in range(len(sides) - 1)]
     whole["placement"] = [[1000.0, 2000.0, 100000.0], [0.0, 1.0, 0.0], 5.0]
     none = [[0.0] * 3] * len(sides)
     members = [
@@ -179,11 +183,50 @@ def test_what_is_said_to_act_on_it_is_what_it_is_accelerated_by(run):
     assert {each["kind"] for each in ball["loads"]} == {"gravity", "stream"}
 
 
-def test_a_run_past_the_sides_that_were_worked_out_says_for_how_long(run):
-    swept = [[1.0, 0.0, 0.0], [math.cos(0.2), math.sin(0.2), 0.0]]
-    result = run(aero(lambda each: [0.0, 0.0, 0.0], sides=swept), 1.0, gravity=-G)
+def test_a_run_stops_where_nothing_is_known_of_the_stream(run):
+    """Swept over 11 degrees about X, and pushed up out of them by a lift, in a wind along X."""
+    turns = [0.0, 0.1, 0.2]
+    swept = [[math.cos(each), 0.0, -math.sin(each)] for each in turns]
+    # m w' = L, and the stream then meets it from over it at atan(w / 10).
+    table = aero(lambda each: [0.0, 0.0, 0.02], sides=swept, between=[[0, 1], [1, 2]])
+    result = run(table, 1.0, wind="10 0 0")
+    (finding,) = result["findings"]
+    assert (
+        finding["severity"] == "error"
+        and "outside of what 'cfd/polar of //p:ball' was swept over" in finding["message"]
+    )
+    # Two degrees over what was swept: at w = 10 tan(0.2 + 2 degrees), under a push that grows with the speed squared.
+    slope, k = math.tan(0.2 + math.radians(2.0)), 0.5 * RHO * 0.02 / 0.1
+    when = math.atan(slope) / (10.0 * k)
+    assert result["duration"] == pytest.approx(when, abs=0.004) and result["after"]["time"] == pytest.approx(
+        when, abs=0.004
+    )
+    assert not any("cfd/polar" in each for each in result.get("warnings", ()))
+    # Told to go on, it does, and says for how long and by how much.
+    result = run(table, 1.0, wind="10 0 0", aero_outside="hold")
+    assert "findings" not in result and result["after"]["time"] == pytest.approx(1.0, abs=0.004)
     (said,) = [each for each in result["warnings"] if "cfd/polar" in each]
-    assert "100% of the run" in said and "more than 11 degrees" in said
+    assert "by up to" in said and "'aero_outside: hold'" in said
+    with pytest.raises(ValueError, match="'aero_outside' is 'stop' or 'hold'"):
+        run(table, 1.0, aero_outside="guess")
+
+
+def test_a_fall_across_a_wind_is_not_the_wind_s_push(run):
+    """A sweep all round and level, of a body that falls: the stream comes from under it before long."""
+    level = [side for side in SIDES if side[2] == 0]
+    around = [[0, 2], [2, 1], [1, 3], [3, 0]]
+    result = run(
+        aero(lambda each: [0.02 * x for x in each], sides=level, between=around), 2.0, gravity=-G, wind="10 0 0"
+    )
+    assert "findings" in result and result["duration"] == pytest.approx(10 * math.tan(math.radians(2)) / G, abs=0.005)
+
+
+def test_a_stream_that_hardly_pushes_may_come_from_anywhere(run):
+    """Let go in still air, with a floor under it: what it meets as it starts is nothing."""
+    one = aero(lambda each: [0.001 * x for x in each], sides=[[1.0, 0.0, 0.0]])
+    result = run(one, 0.2, gravity=-G)
+    # At 2 m/s it is pushed with 0.0024 N, and it weighs 0.98.
+    assert "findings" not in result and "warnings" not in result
 
 
 OTHER = """<body name="other" pos="5 5 5"><freejoint/><inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/></body>"""
