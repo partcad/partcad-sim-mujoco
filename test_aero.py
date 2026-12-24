@@ -32,7 +32,7 @@ MODEL = """
   <worldbody>
     <body name="ball" pos="1 2 100" quat="%(quat)s">
       <freejoint/>
-      <inertial pos="%(com)s" mass="0.1" diaginertia="0.002 0.003 0.004"/>
+      <inertial pos="%(com)s" mass="%(mass)s" diaginertia="0.002 0.003 0.004"/>
       <geom type="sphere" size="0.01" mass="0" contype="0" conaffinity="0"/>
     </body>
     %(more)s
@@ -59,9 +59,17 @@ def aero(force, moment=lambda each: [0.0] * 3, sides=SIDES, **more):
 
 @pytest.fixture
 def run(tmp_path):
-    def run(table, duration=1.0, gravity=0.0, wind="0 0 0", com="0 0 0", quat="1 0 0 0", more="", **asked):
+    def run(table, duration=1.0, gravity=0.0, wind="0 0 0", com="0 0 0", quat="1 0 0 0", more="", mass=0.1, **asked):
         path = tmp_path / "model.xml"
-        stated = {"gravity": gravity, "wind": wind, "com": com, "quat": quat, "more": more, "density": RHO}
+        stated = {
+            "gravity": gravity,
+            "wind": wind,
+            "com": com,
+            "quat": quat,
+            "more": more,
+            "density": RHO,
+            "mass": mass,
+        }
         path.write_text(MODEL % stated, encoding="utf-8")
         request = {"scene_file": str(path), "duration": duration, "aero": table, **asked}
         return simulate_mujoco.process(str(tmp_path), request)
@@ -97,8 +105,9 @@ def test_what_is_across_the_stream_lifts_it(run):
     """A wind along X, on a body the table lifts and does not drag: the start of its rise is F t^2 / 2m."""
     result = run(aero(lambda each: [0.0, 0.0, 0.02 * each[0]]), 0.1, wind="10 0 0")
     lift = 0.5 * RHO * 100 * 0.02
-    # As it rises, it meets the stream from a little above, and has a little less of it.
-    assert moved(result) == pytest.approx([0, 0, lift * 0.1**2 / 0.2], rel=0.03, abs=1e-6)
+    # As it rises it meets the stream from up to 7 degrees above, and of a side 90 degrees off there is no lift: a
+    # thirteenth less by then, on a straight line.
+    assert moved(result) == pytest.approx([0, 0, lift * 0.1**2 / 0.2], rel=0.06, abs=1e-6)
 
 
 def test_the_table_is_in_the_object_s_frame_which_turns_with_it(run):
@@ -124,6 +133,41 @@ def test_it_turns_it_about_its_centre_of_mass(run):
     assert stream["at"] == pytest.approx([1000.0, 2000.0, 100300.0])
     assert stream["force"] == pytest.approx([0.5 * RHO * 100 * 0.002, 0, 0])
     assert stream["torque"] == pytest.approx([0, 0.5 * RHO * 100 * 0.0001, 0], abs=1e-9)
+
+
+def test_a_tail_that_swings_meets_the_air_it_swings_into(run):
+    """A weathervane let go 5 degrees off a stream of 10 m/s, its tail 0.8 m behind its weight.
+
+    What pushes the tail is k a, for the angle a it meets the stream at, which is the vane's own and what
+    its swinging adds, L w / V: I a'' + q k L^2 / V a' + q k L a = 0. Handed over for the tail itself, it
+    is back a quarter as far off after one swing; handed over for the whole, nothing damps it at all.
+    """
+    slope, back, speed, pressure = 0.002, 0.8, 10.0, 0.5 * RHO * 100
+    pitches = [math.radians(each) for each in range(-12, 13, 4)]
+    sides = [[math.cos(each), 0.0, math.sin(each)] for each in pitches]
+    force = [[0.0, 0.0, slope * each] for each in pitches]
+    # Up at the tail turns the nose down: r x F = -L f about Y.
+    moment = [[0.0, -back * slope * each, 0.0] for each in pitches]
+    whole = {**aero(lambda each: [0.0] * 3, sides=sides), "force": force, "moment": moment}
+    whole["placement"] = [[1000.0, 2000.0, 100000.0], [0.0, 1.0, 0.0], 5.0]
+    none = [[0.0] * 3] * len(sides)
+    members = [
+        {"name": "tail", "at": [1000.0 * back, 0.0, 0.0], "force": force, "moment": moment},
+        {"name": "wing", "at": [0.0, 0.0, 0.0], "force": none, "moment": none},
+    ]
+    # Turned about Y so that the nose, at -X, is up; and too heavy to be lifted by it.
+    start = "%.9g 0 %.9g 0" % (math.cos(math.radians(2.5)), math.sin(math.radians(2.5)))
+    stiff, still = math.sqrt(pressure * slope * back / 0.003), pressure * slope * back**2 / speed / 0.003
+    period = 2 * math.pi / math.sqrt(stiff**2 - still**2 / 4)
+
+    def swing(table):
+        asked = {"duration": period, "timestep": 0.0005, "quat": start, "wind": "%g 0 0" % speed, "mass": 1e4}
+        _w, _x, y, _z = run(table, **asked)["after"]["bodies"]["ball"]["quat"]
+        return math.degrees(2 * math.asin(y)) / 5.0
+
+    assert swing({**whole, "members": members}) == pytest.approx(math.exp(-still * period / 2), abs=0.02)
+    assert swing(whole) == pytest.approx(1.0, abs=0.03)
+    assert 0.1 < math.exp(-still * period / 2) < 0.8
 
 
 def test_what_is_said_to_act_on_it_is_what_it_is_accelerated_by(run):

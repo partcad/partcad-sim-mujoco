@@ -468,10 +468,16 @@ class Pushed:
     made of the object from a number of sides (``request["aero"]``, read with
     PartCAD's 'aero_table'): a force and a moment over the pressure of the
     stream. Every step they are taken for the stream as the body meets it --
-    the medium's velocity less that of the body's centre of mass -- and applied
-    in the place of MuJoCo's own, which is turned off for this one body. What
-    MuJoCo's box resists the body's *turning* with is kept, worked out here as
-    MuJoCo does: a flow around a body that stands still says nothing of it.
+    the medium's velocity less the body's own -- and applied in the place of
+    MuJoCo's, which is turned off for this one body.
+
+    Where the flow says what each member of the object bears, each is taken in
+    the stream that member meets where it is, turning and all: a tail that
+    swings down meets the air from under it, and is pushed back up. Of one that
+    says it of the whole, the stream is the one at the centre of mass. What
+    MuJoCo's box resists the body's turning with is there in either case, worked
+    out here as MuJoCo does: a flow around a body that stands still says nothing
+    of what a member does by turning about itself.
     """
 
     def __init__(self, mujoco, model, data, names, aero):
@@ -487,8 +493,15 @@ class Pushed:
         turned = numpy.array([rotated(each, axis, angle) for each in numpy.eye(3)]).T
         frame = data.xmat[self.body].reshape(3, 3)
         self.turn = frame.T @ turned
-        point = turned @ numpy.array(self.table.point) + numpy.array(offset, dtype=float)
-        self.point = frame.T @ (point / MM_PER_M - data.xpos[self.body])
+
+        def of_the_body(place):
+            return frame.T @ (
+                (turned @ numpy.array(place) + numpy.array(offset, dtype=float)) / MM_PER_M - data.xpos[self.body]
+            )
+
+        self.point = of_the_body(self.table.point)
+        # Each table that is asked, and where on the body: None for its centre of mass.
+        self.asked = [(each, of_the_body(each.center)) for each in self.table.members] or [(self.table, None)]
         self.box = self._box(model.body_inertia[self.body], float(model.body_mass[self.body]))
         self._without_mujoco_s_own()
         self.off, self.steps, self.away = 0.0, 0, 0
@@ -549,14 +562,20 @@ class Pushed:
 
         velocity = numpy.zeros(6)
         self.mujoco.mj_objectVelocity(self.model, data, self.mujoco.mjtObj.mjOBJ_BODY, self.body, velocity, 0)
-        stream = numpy.array(self.model.opt.wind, dtype=float) - velocity[3:6]
-        frame = data.xmat[self.body].reshape(3, 3) @ self.turn
-        force, moment, self.off = self.table.at(list(frame.T @ stream))
-        pressure = 0.5 * float(self.model.opt.density) * float(stream @ stream)
-        self.force = pressure * (frame @ force)
-        self.at = data.xpos[self.body] + data.xmat[self.body].reshape(3, 3) @ self.point
-        self.about = pressure * (frame @ moment) + self._resisted(data, velocity[0:3])
-        self.moment = self.about + numpy.cross(self.at - data.xipos[self.body], self.force)
+        axes, center = data.xmat[self.body].reshape(3, 3), data.xipos[self.body]
+        frame, half = axes @ self.turn, 0.5 * float(self.model.opt.density)
+        self.at = data.xpos[self.body] + axes @ self.point
+        self.force, self.about, self.off = numpy.zeros(3), self._resisted(data, velocity[0:3]), 0.0
+        for table, place in self.asked:
+            arm = data.xpos[self.body] + axes @ place - center if place is not None else numpy.zeros(3)
+            going = velocity[3:6] + numpy.cross(velocity[0:3], arm)
+            stream = numpy.array(self.model.opt.wind, dtype=float) - going
+            force, moment, off = table.at(list(frame.T @ stream))
+            pressure = half * float(stream @ stream)
+            self.force += pressure * (frame @ force)
+            self.about += pressure * (frame @ moment)
+            self.off = max(self.off, off)
+        self.moment = self.about + numpy.cross(self.at - center, self.force)
         data.xfrc_applied[self.body, 0:3] = self.force
         data.xfrc_applied[self.body, 3:6] += self.moment
 
