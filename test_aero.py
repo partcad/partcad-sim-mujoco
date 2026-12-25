@@ -110,7 +110,10 @@ def test_what_is_across_the_stream_lifts_it(run):
     lift = 0.5 * RHO * 100 * 0.02
     # As it rises it meets the stream from up to 7 degrees above, and of a side 90 degrees off there is no lift: a
     # thirteenth less by then, on a straight line.
-    assert moved(result) == pytest.approx([0, 0, lift * 0.1**2 / 0.2], rel=0.06, abs=1e-6)
+    along, aside, up = moved(result)
+    assert (aside, up) == pytest.approx((0, lift * 0.1**2 / 0.2), rel=0.06, abs=1e-6)
+    # And it is across the stream it meets, not across the wind: a t / V of it is downwind, a^2 t^3 / 6V in all.
+    assert along == pytest.approx((lift / 0.1) ** 2 * 0.1**3 / 60, rel=0.15)
 
 
 def test_the_table_is_in_the_object_s_frame_which_turns_with_it(run):
