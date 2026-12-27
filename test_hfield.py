@@ -13,8 +13,10 @@ that here is that it lands where the part is: the heights MuJoCo's own ray finds
 on the model are the heights of the surface PartCAD built, row order and all.
 
 It needs PartCAD with the height-field builder of its '//builtin/import'
-('heightfield.py', which the 'heightmap' type builds with) and OCCT; MuJoCo for
-the last check, which is skipped without it.
+('heightfield.py', which the 'heightmap' type builds with), and what that builds
+with - OCCT and SciPy, which PartCAD installs into its sandboxes and not beside
+itself; MuJoCo for the last check. It is skipped without any of them, and CI
+installs them all.
 """
 
 import math
@@ -36,6 +38,8 @@ BUILTIN_IMPORT = os.path.join(os.path.dirname(pc.__file__), "builtin", "import")
 if not os.path.isfile(os.path.join(BUILTIN_IMPORT, "heightfield.py")):
     pytest.skip("this PartCAD has no height-field builder ('heightmap' part type)", allow_module_level=True)
 sys.path.append(BUILTIN_IMPORT)
+pytest.importorskip("OCP")
+pytest.importorskip("scipy")
 
 import heightfield  # noqa: E402
 import numpy  # noqa: E402
