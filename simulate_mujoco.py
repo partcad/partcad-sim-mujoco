@@ -460,7 +460,239 @@ def apply_buoyancy_moments(model, data, centres):
         data.xfrc_applied[body, 3:6] = numpy.cross(point - data.xipos[body], lift)
 
 
-def snapshot(mujoco, model, data, scratch, names=AS_WRITTEN, loads=False, centres=()):
+class Pushed:
+    """One body, pushed by the scene's medium as a flow around it was worked out to, whichever way it meets it.
+
+    MuJoCo pushes a body with the drag of a box of the body's inertia, and has
+    no lift. A scenario that states ``aero:`` hands over what a solver of flows
+    made of the object from a number of sides (``request["aero"]``, read with
+    PartCAD's 'aero_table'): a force and a moment over the pressure of the
+    stream. Every step they are taken for the stream as the body meets it --
+    the medium's velocity less the body's own -- and applied in the place of
+    MuJoCo's, which is turned off for this one body.
+
+    Where the flow says what each member of the object bears, each is taken in
+    the stream that member meets where it is, turning and all: a tail that
+    swings down meets the air from under it, and is pushed back up. Of one that
+    says it of the whole, the stream is the one at the centre of mass. What
+    MuJoCo's box resists the body's turning with is there in either case, worked
+    out here as MuJoCo does: a flow around a body that stands still says nothing
+    of what a member does by turning about itself.
+
+    A stream from outside of what the flow was swept over is one nobody worked
+    a force out for. A run that is pushed by one stops there, with a finding:
+    what the table has is the nearest place's, which may well be of another
+    size and the wrong way. ``params: {aero_outside: hold}`` goes on with that,
+    and says for how much of the run it did.
+    """
+
+    # What is too little a push for it to matter where the stream is from, over the body's weight: something at rest in
+    # still air meets it from anywhere. It is the push on everything that meets it from outside, added up.
+    LITTLE = 0.01
+    # What 'aero_outside' may be.
+    STOP, HOLD = "stop", "hold"
+
+    def __init__(self, mujoco, model, data, names, aero, outside=STOP):
+        import aero_table
+        import numpy
+
+        if outside not in (self.STOP, self.HOLD):
+            raise ValueError("'aero_outside' is '%s' or '%s'; got %r" % (self.STOP, self.HOLD, outside))
+        self.outside, self.margin = outside, aero_table.MARGIN
+
+        self.mujoco, self.model = mujoco, model
+        self.table = aero_table.Table(aero)
+        self.of = aero.get("from")
+        self.body = self._body(names, aero.get("body"))
+        # The object's frame in the body's, from where both are as the run starts.
+        offset, axis, angle = aero["placement"]
+        turned = numpy.array([rotated(each, axis, angle) for each in numpy.eye(3)]).T
+        frame = data.xmat[self.body].reshape(3, 3)
+        self.turn = frame.T @ turned
+
+        def of_the_body(place):
+            return frame.T @ (
+                (turned @ numpy.array(place) + numpy.array(offset, dtype=float)) / MM_PER_M - data.xpos[self.body]
+            )
+
+        self.point = of_the_body(self.table.point)
+        # Each table that is asked, and where on the body: None for its centre of mass.
+        self.asked = [(each, of_the_body(each.center)) for each in self.table.members] or [(self.table, None)]
+        self.box = self._box(model.body_inertia[self.body], float(model.body_mass[self.body]))
+        self._without_mujoco_s_own()
+        # The most each of them is pushed with, over a pressure; and what of a push is worth a thought.
+        self.most = [max(math.sqrt(sum(x * x for x in row)) for row in table.force) for table, _place in self.asked]
+        weight = float(model.body_mass[self.body]) * float(numpy.linalg.norm(model.opt.gravity))
+        self.little = self.LITTLE * weight
+        self.off, self.steps, self.away, self.furthest = 0.0, 0, 0, 0.0
+        # When the run left what was swept, in seconds, where it is to stop there.
+        self.left = None
+        # When it ended, where it had left what was swept by then and by no step before.
+        self.ended = None
+
+    def _body(self, names, wanted):
+        mujoco, model = self.mujoco, self.model
+        if wanted is not None:
+            found = [k for k in range(1, model.nbody) if body_name(mujoco, model, k, names) == wanted]
+            if len(found) == 1:
+                return found[0]
+            raise ValueError(
+                "'aero: body:' names '%s', which is no body of the model; its bodies are %s"
+                % (wanted, ", ".join("'%s'" % body_name(mujoco, model, k, names) for k in range(1, model.nbody)))
+            )
+        free = [int(model.jnt_bodyid[k]) for k in range(model.njnt) if model.jnt_type[k] == mujoco.mjtJoint.mjJNT_FREE]
+        if len(free) == 1:
+            return free[0]
+        raise ValueError(
+            "'aero:' pushes the only body that is free to move, and the model has %s: name the one it is of as 'body:'"
+            % (", ".join("'%s'" % body_name(mujoco, model, k, names) for k in free) or "none")
+        )
+
+    @staticmethod
+    def _box(inertia, mass):
+        """The sides of the box MuJoCo takes a body for in a fluid ('mj_inertiaBoxFluidModel')."""
+        total = float(sum(inertia))
+        return [math.sqrt(max(1e-15, total - 2.0 * float(each)) / mass * 6.0) for each in inertia]
+
+    def _without_mujoco_s_own(self):
+        """Have MuJoCo push this body with nothing.
+
+        It has no switch for one body, and taking its drag back off again is not
+        the same: the integrator a fluid is run with damps the body by that drag
+        besides. A body with a geom under MuJoCo's other model of a fluid has
+        that one instead, scaled by a number per geom, which is next to nothing
+        here: not nothing, which would turn the first model back on.
+        """
+        first, count = int(self.model.body_geomadr[self.body]), int(self.model.body_geomnum[self.body])
+        if count < 1:
+            raise ValueError("'aero:' pushes a body that has no shape, and MuJoCo's own drag of it cannot be left out")
+        self.model.geom_fluid[first : first + count] = 0.0
+        self.model.geom_fluid[first : first + count, 0] = 1e-200
+
+    def _resisted(self, data, turning):
+        """What the box MuJoCo takes the body for resists its turning with, in the world's frame."""
+        density, viscosity = float(self.model.opt.density), float(self.model.opt.viscosity)
+        axes = data.ximat[self.body].reshape(3, 3)
+        diameter = sum(self.box) / 3.0
+        sides = [self.box[k] * (self.box[(k + 1) % 3] ** 4 + self.box[(k + 2) % 3] ** 4) / 64.0 for k in range(3)]
+        return axes @ [
+            -math.pi * diameter**3 * viscosity * w - density * side * abs(w) * w
+            for w, side in zip(axes.T @ turning, sides)
+        ]
+
+    def apply(self, data):
+        """Set what pushes the body, from where it is and how fast it goes now, beside what is applied already."""
+        import numpy
+
+        velocity = numpy.zeros(6)
+        self.mujoco.mj_objectVelocity(self.model, data, self.mujoco.mjtObj.mjOBJ_BODY, self.body, velocity, 0)
+        axes, center = data.xmat[self.body].reshape(3, 3), data.xipos[self.body]
+        frame, half = axes @ self.turn, 0.5 * float(self.model.opt.density)
+        self.at = data.xpos[self.body] + axes @ self.point
+        self.force, self.about = numpy.zeros(3), self._resisted(data, velocity[0:3])
+        astray, furthest = 0.0, 0.0
+        for (table, place), most in zip(self.asked, self.most):
+            arm = data.xpos[self.body] + axes @ place - center if place is not None else numpy.zeros(3)
+            going = velocity[3:6] + numpy.cross(velocity[0:3], arm)
+            stream = numpy.array(self.model.opt.wind, dtype=float) - going
+            force, moment, off = table.at(list(frame.T @ stream))
+            pressure = half * float(stream @ stream)
+            self.force += pressure * (frame @ force)
+            self.about += pressure * (frame @ moment)
+            if off > self.margin:
+                astray, furthest = astray + pressure * most, max(furthest, off)
+        self.off = furthest if astray > self.little else 0.0
+        self.moment = self.about + numpy.cross(self.at - center, self.force)
+        data.xfrc_applied[self.body, 0:3] = self.force
+        data.xfrc_applied[self.body, 3:6] += self.moment
+
+    def step(self, time):
+        """Count a step, and whether the body met the stream from outside of what was swept; whether to go on."""
+        self.steps += 1
+        if self.off <= self.margin:
+            return True
+        self.away += 1
+        self.furthest = max(self.furthest, self.off)
+        if self.outside == self.STOP:
+            self.left = time
+        return self.left is None
+
+    def end(self, time):
+        """Look at the state the last step ended in, which no step begins from.
+
+        Every push that brought the body there is known, so where it is and how
+        fast it goes stand. What pushes it there may not be, and with it what
+        is said to act on it at the end.
+        """
+        if self.left is None and self.off > self.margin:
+            self.ended = time
+
+    def said(self):
+        """The warnings of a run it pushed a body of."""
+        if self.outside == self.STOP:
+            return []
+        if not self.away and self.ended is not None:
+            return [
+                "as the run ended the stream met the body %.0f degrees outside of what '%s' was swept over, and what"
+                " pushes it there is what is known at the edge of it ('aero_outside: hold'): what acts on it at the end"
+                " is not to be relied on, and where it is and how fast it goes are" % (self.off, self.of)
+            ]
+        if not self.away:
+            return []
+        return [
+            "for %.0f%% of the run the stream met the body from outside of what '%s' was swept over, by up to %.0f"
+            " degrees, and it was pushed with what is known at the edge of it ('aero_outside: hold'): what it did then"
+            " is not to be relied on" % (max(1.0, 100.0 * self.away / self.steps), self.of, self.furthest)
+        ]
+
+    def findings(self):
+        """Why the run is not to be trusted, where it had to stop or ended where nothing is known."""
+        if self.outside == self.STOP and self.ended is not None:
+            return [
+                {
+                    "severity": "error",
+                    "message": "as the run ended, %.3g s into it, the stream met the body %.0f degrees outside of what"
+                    " '%s' was swept over, so what acts on it at the end is not known; where it is and how fast it"
+                    " goes are: sweep 'yaw:' and 'pitch:' over every side the body turns to the stream, or take what"
+                    " is known at the edge with 'params: {aero_outside: hold}'" % (self.ended, self.off, self.of),
+                }
+            ]
+        if self.left is None:
+            return []
+        return [
+            {
+                "severity": "error",
+                "message": "%.3g s into the run the stream met the body %.0f degrees outside of what '%s' was swept over,"
+                " so what it is pushed with from there on is not known, and the run was stopped: sweep 'yaw:' and"
+                " 'pitch:' over every side the body turns to the stream, or go on with what is known at the edge with"
+                " 'params: {aero_outside: hold}'" % (self.left, self.off, self.of),
+            }
+        ]
+
+
+def rotated(vector, axis, angle):
+    """'vector' turned by 'angle' degrees about 'axis'."""
+    import numpy
+
+    axis = numpy.array(axis, dtype=float)
+    axis = axis / numpy.linalg.norm(axis)
+    turn = math.radians(angle)
+    vector = numpy.array(vector, dtype=float)
+    along = axis * (axis @ vector) * (1.0 - math.cos(turn))
+    return vector * math.cos(turn) + numpy.cross(axis, vector) * math.sin(turn) + along
+
+
+def apply_loads(model, data, centres, pushed):
+    """Everything MuJoCo is told to push the bodies with, at the state 'data' is in."""
+    if pushed is not None:
+        data.xfrc_applied[pushed.body] = 0.0
+    if centres:
+        apply_buoyancy_moments(model, data, centres)
+    if pushed is not None:
+        pushed.apply(data)
+
+
+def snapshot(mujoco, model, data, scratch, names=AS_WRITTEN, loads=False, centres=(), pushed=None):
     """Where every body and every joint is right now, by PartCAD's names for them.
 
     The world body is left out: it is body 0 of every model, it is the frame
@@ -485,9 +717,13 @@ def snapshot(mujoco, model, data, scratch, names=AS_WRITTEN, loads=False, centre
     if scratch is None:
         return reading
     evaluate(mujoco, model, data, scratch)
+    if pushed is not None:
+        # What pushed it over the last step was of the state that step began in.
+        apply_loads(model, scratch, centres, pushed)
+        mujoco.mj_forward(model, scratch)
     reading["joints"] = _joints(mujoco, model, scratch, names)
     if loads:
-        for name, said in body_loads(mujoco, model, scratch, names, centres).items():
+        for name, said in body_loads(mujoco, model, scratch, names, centres, pushed).items():
             bodies[name].update(said)
     return reading
 
@@ -783,7 +1019,7 @@ def _load(kind, source, point, wrench, **extra):
     return entry
 
 
-def body_loads(mujoco, model, state, names=AS_WRITTEN, centres=()):
+def body_loads(mujoco, model, state, names=AS_WRITTEN, centres=(), pushed=None):
     """What acts on every body at the state 'state', which 'evaluate' has worked out: PartCAD body -> what it says.
 
     Each body says:
@@ -798,8 +1034,9 @@ def body_loads(mujoco, model, state, names=AS_WRITTEN, centres=()):
 
         kind    'joint' (through one of its joints), 'fixed' (through a weld:
                 to the world, for a body a scene fixes), 'contact' (every
-                contact with one other body, added up), 'gravity' (its weight)
-                or 'buoyancy' (the lift of the fluid it is in)
+                contact with one other body, added up), 'gravity' (its weight),
+                'buoyancy' (the lift of the fluid it is in) or 'stream' (what
+                the scenario's 'aero:' pushes it with, see 'Pushed')
         from    the body at the other end -- 'world' for the world and the
                 ground -- or the body itself for its weight and its lift
         joint   for a joint, PartCAD's name for it
@@ -978,8 +1215,14 @@ def body_loads(mujoco, model, state, names=AS_WRITTEN, centres=()):
             force = lift[index][0]
             # The lift at its centre of mass and the moment MuJoCo applies
             # beside it are one force at the centre of buoyancy.
-            moment = lift[index][1] + numpy.array(state.xfrc_applied[index][3:6], dtype=float)
+            applied = numpy.array(state.xfrc_applied[index][3:6], dtype=float)
+            if pushed is not None and index == pushed.body:
+                applied -= pushed.moment
+            moment = lift[index][1] + applied
             loads.append(_load("buoyancy", name, where, (force, moment)))
+        if pushed is not None and index == pushed.body:
+            moment = pushed.about + numpy.cross(pushed.at, pushed.force)
+            loads.append(_load("stream", name, pushed.at, (pushed.force, moment)))
 
         acceleration = numpy.zeros(6)
         velocity = numpy.zeros(6)
@@ -1305,17 +1548,21 @@ def run(mujoco, path, request, started, console):
     # yes, unless the 'qual: sim:' entry asked for nothing but poses.
     loads = request.get("loads", True) is not False
     centres = centres_of_buoyancy(mujoco, model)
-    if centres:
-        # Set before the first reading too, so that 'before' is read under the
-        # moment every later reading is; the loop sets it again every step.
-        apply_buoyancy_moments(model, data, centres)
+    # What a flow around it was worked out to do to one of the bodies, where the
+    # scenario says so.
+    pushed = None
+    if request.get("aero"):
+        pushed = Pushed(mujoco, model, data, names, request["aero"], request.get("aero_outside") or Pushed.STOP)
+    # Set before the first reading too, so that 'before' is read under what
+    # every later reading is; the loop sets it again every step.
+    apply_loads(model, data, centres, pushed)
     # Where the joints' efforts and the bodies' loads are worked out, so that
     # working them out touches neither the run nor what the bodies are read
     # from; see 'evaluate'. Not even made for a model with no joint to report
     # in a run that asked for no loads -- a model of free bodies, which is what
     # a scene of parts is -- so that one costs exactly what it did.
     scratch = mujoco.MjData(model) if loads or reported_joints(mujoco, model, names) else None
-    before = snapshot(mujoco, model, data, scratch, names, loads, centres)
+    before = snapshot(mujoco, model, data, scratch, names, loads, centres, pushed)
     # What PartCAD would like a picture of, and what the scene looks like now,
     # for the first of them. Read now because by the end it has moved.
     pictures = request.get("snapshot")
@@ -1337,17 +1584,26 @@ def run(mujoco, path, request, started, console):
     # about while working out where everything is.
     diverged(mujoco, model, data, data.time, names)
     while data.time < duration:
-        if centres:
-            apply_buoyancy_moments(model, data, centres)
         when = data.time
-        mujoco.mj_step(model, data)
+        if pushed is None:
+            apply_loads(model, data, centres, None)
+            mujoco.mj_step(model, data)
+        else:
+            # Between the two halves of a step, where MuJoCo has just worked out
+            # where everything is and how fast it goes.
+            mujoco.mj_step1(model, data)
+            apply_loads(model, data, centres, pushed)
+            if not pushed.step(when):
+                # What pushes it from here is not known. Everything is where this step found it.
+                break
+            mujoco.mj_step2(model, data)
         steps += 1
         diverged(mujoco, model, data, when, names)
         guard.check(steps, data.time, duration)
         if film is not None:
             film.watch(data)
         if next_sample is not None and data.time >= next_sample:
-            trace.append(snapshot(mujoco, model, data, scratch, names, loads, centres))
+            trace.append(snapshot(mujoco, model, data, scratch, names, loads, centres, pushed))
             next_sample += duration / (samples + 1)
 
     if not_finite(data):
@@ -1357,13 +1613,21 @@ def run(mujoco, path, request, started, console):
             "MuJoCo's simulation ended at t = %g s with a state that is not a finite number. %s"
             % (data.time, DIVERGED_REMEDY)
         )
-    after = snapshot(mujoco, model, data, scratch, names, loads, centres)
+    after = snapshot(mujoco, model, data, scratch, names, loads, centres, pushed)
+    if pushed is not None and scratch is not None:
+        # The reading was worked out with what pushes the body where the last step left it, which no step has asked
+        # about. Without 'scratch' nothing in the reading comes of that.
+        pushed.end(float(data.time))
     warnings.extend(degraded(mujoco, data))
-    if loads and (model.opt.density > 0 or model.opt.viscosity > 0):
+    # Of a body that is pushed it is known, and is one of its loads.
+    dragged = model.nbody > (1 if pushed is None else 2)
+    if loads and dragged and (model.opt.density > 0 or model.opt.viscosity > 0):
         warnings.append(
             "the fluid's drag on each body is not one of its loads: MuJoCo applies it to the joints without saying"
             " how much fell on which body, so each joint's load includes the drag on everything beyond it"
         )
+    if pushed is not None:
+        warnings.extend(pushed.said())
     warnings.extend("MuJoCo said: %s" % message for message in console.said)
     if pictures:
         looks["after"] = look(mujoco, model, data, warnings)
@@ -1387,6 +1651,8 @@ def run(mujoco, path, request, started, console):
         # MuJoCo's own units, the way 'gravity' beside it is in m/s^2. Left out
         # for a run in a vacuum, which is what a result has always meant.
         result["medium"] = {"density": float(model.opt.density), "viscosity": float(model.opt.viscosity)}
+        if any(model.opt.wind):
+            result["medium"]["velocity"] = [float(each) for each in model.opt.wind]
     if trace:
         result["samples"] = trace
     if loads and names.parts:
@@ -1405,4 +1671,8 @@ def run(mujoco, path, request, started, console):
             result["video"] = recorded
     if warnings:
         result["warnings"] = warnings
+    if pushed is not None and pushed.findings():
+        result["findings"] = pushed.findings()
+        if pushed.left is not None:
+            result["duration"] = pushed.left
     return result

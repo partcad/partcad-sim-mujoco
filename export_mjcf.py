@@ -1572,6 +1572,10 @@ def write_medium(option, medium):
     positive value of either turns MuJoCo's passive fluid forces on (see the note
     above 'FLUID_INTEGRATOR'), and an empty one leaves ``<option>`` exactly as a
     scene in a vacuum has always had it.
+
+    'velocity', in m/s in the scene's frame, is a medium that moves - a wind, a
+    current - and MuJoCo's `wind`: the drag of a body is then of how fast it goes
+    through the fluid, and not over the ground.
     """
     density = medium.get("density")
     viscosity = medium.get("viscosity")
@@ -1582,6 +1586,9 @@ def write_medium(option, medium):
         option.set("viscosity", mujoco_common.format_numbers([float(viscosity)], 6))
     if fluid_density or viscosity:
         option.set("integrator", FLUID_INTEGRATOR)
+    velocity = medium.get("velocity")
+    if velocity and any(velocity) and (fluid_density or viscosity):
+        option.set("wind", mujoco_common.format_numbers([float(each) for each in velocity], 6))
     return fluid_density
 
 

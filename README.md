@@ -660,6 +660,7 @@ converted on the way:
 | `gravity` (m/s²) | `<option gravity>` (m/s²) |
 | the medium's `density` (kg/m³) | `<option density>` (kg/m³) |
 | the medium's `viscosity` (Pa·s) | `<option viscosity>` (Pa·s) |
+| the medium's `velocity` (m/s, the scene's frame) | `<option wind>` (m/s) |
 | the medium's `density` again | each body's `gravcomp`: ρ_fluid · V / m |
 | where the body displaces it | `<custom><numeric name="partcad:centre_of_buoyancy:<body>">`: the centre of buoyancy, m, in the body's frame |
 
@@ -675,12 +676,58 @@ which is what MuJoCo recommends wherever velocity-dependent forces act. A scene
 that states neither gets exactly the `<option>` it always did — MuJoCo's own
 gravity, in a vacuum.
 
+**A medium that moves**, a wind or a current, is `medium: {material: ..., velocity: [8, 0, 0]}`, on a PartCAD that has
+one. The drag of each body is then of how fast it goes through the fluid, and not over the ground: something light on a floor
+is blown along it, and something in the air comes to go as fast as the wind. It is one speed at every place, with no gusts
+in it and none of it held off by what stands upwind; a wind that is slower near the ground (`profile:`) is refused, by
+PartCAD, since this does not say it reads one.
+
+**What a flow was worked out to do** takes the place of that drag for one body, where the scenario says `aero:` (on a
+PartCAD that has it):
+
+```yaml
+parts:
+  glider:
+    cfd:
+      polar: {domain: around, medium: :air, stream: {speed: 9, pitch: [-10, -5, 0, 5, 10]}, implementation: ...}
+    multibody:
+      glides:
+        scene: :sky                    # with a `medium:`
+        aero: {from: cfd/polar}        # `body:` as well, where more than one body is free to move
+        validation: after["time"] > 1
+```
+
+PartCAD asks `cfd/polar` first and hands over a force and a moment over the pressure of the stream for each side it was
+asked from. At every step they are taken for the stream the body meets — the wind less the body's own velocity, in the
+object's own frame, on a straight line between the sides that are known — and applied where the moments are about. Where the
+flow says what each member of an assembly bears, each is taken in the stream that member meets where it is, so a tail that
+swings down meets the air from under it and is pushed back up; of any other it is the stream at the centre of mass. A reading's `loads` has them as `stream`. So a wing lifts and a body turns the way its own shape has it. What it
+is not:
+
+* **It is what a member that stands still feels.** What the air does to a wing because it *rolls* about its own middle is
+  in no such table: the resistance of MuJoCo's box is kept for that, which is an order of size. Make the two halves of a wing
+  members of their own, and each meets its own side of the roll. And it is there at once, where a flow takes a moment
+  to form.
+* **Outside of what was swept nothing is known, and the run stops there** with a finding, which fails the scenario: past
+  the ends of a polar by more than 2°, on the half of it that was not asked, and, of a sweep of `yaw` alone, in any
+  stream that comes from above or below. `params: {aero_outside: hold}` goes on with what is known at the edge and warns
+  for how much of the run that was. A run whose last step takes it out has done all it was asked for, and says so in the
+  same way: where the body is and how fast it goes stand, and what acts on it at the end does not. So sweep every side
+  the body turns to the stream: `pitch` alone knows nothing of a fin, and a thing that tumbles takes `yaw` all round by
+  `pitch` from -89 to 89. A stream that pushes with less than a hundredth of the body's weight stops nothing: the push
+  on all the members that meet it from outside, added up.
+* **The coefficients are of the speed they were worked out at.** A run at a tenth of it has them all the same.
+* **The force is applied a step at a time, explicitly**: something very light and very large needs a smaller `timestep`.
+
 **What MuJoCo models, and what it does not.** `<option density viscosity>` turns
 on MuJoCo's [passive fluid model](https://mujoco.readthedocs.io/en/stable/computation/fluid.html)
 in its default, *inertia-box* form: each body is taken to be the box with its
 mass and inertia, and the fluid resists its motion with a drag quadratic in its
 speed (from the density) and a Stokes resistance linear in it (from the
-viscosity), with the matching torques. That model has **no buoyancy** at all —
+viscosity), with the matching torques. The first of those is a drag coefficient of 1
+on that box, whatever the body's own shape is, so what a wind pushes a chair with is
+an order of size: `domain: around` of a `cfd:` is where it is worked out. That model
+has **no buoyancy** at all —
 a block of foam would sink, only slower — so this package adds it, through
 MuJoCo's own `gravcomp`: an upward force at the body's centre of mass of that
 fraction of its weight, which MuJoCo's documentation calls "a buoyancy effect"
