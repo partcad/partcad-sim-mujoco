@@ -60,6 +60,11 @@ jobs:
           # And the FFmpeg the video of a run is encoded with, as the
           # simulation's `pythonRequirements` asks the sandbox for it.
           python -m pip install "imageio-ffmpeg>=0.5,<1"
+          # And what PartCAD builds an elevation map with, which its wheel does
+          # not carry: its sandboxes install both. `test_hfield.py` builds one.
+          # OCCT at the version PartCAD says, since a later one is another API.
+          ocp="$(python -c 'from partcad import sandbox_versions; print(sandbox_versions.OCP)')"
+          python -m pip install "$ocp" scipy
 
       - name: Run the tests
         run: pytest -v
