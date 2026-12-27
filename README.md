@@ -708,12 +708,14 @@ is not:
   in no such table: the resistance of MuJoCo's box is kept for that, which is an order of size. Make the two halves of a wing
   members of their own, and each meets its own side of the roll. And it is there at once, where a flow takes a moment
   to form.
-* **Outside of what was swept nothing is known, and the run stops there** with a finding, which fails the scenario: past the
-  ends of a polar by more than 2°, on the half of it that was not asked, and, of a sweep of `yaw` alone, in any stream
-  that comes from above or below. `params: {aero_outside: hold}` goes on with what is known at the edge and warns for how
-  much of the run that was. So sweep every side the body turns to the stream: `pitch` alone knows nothing of a fin, and a
-  thing that tumbles takes `yaw` all round by `pitch` from -89 to 89. A stream that pushes with less than a hundredth
-  of the body's weight stops nothing.
+* **Outside of what was swept nothing is known, and the run stops there** with a finding, which fails the scenario: past
+  the ends of a polar by more than 2°, on the half of it that was not asked, and, of a sweep of `yaw` alone, in any
+  stream that comes from above or below. `params: {aero_outside: hold}` goes on with what is known at the edge and warns
+  for how much of the run that was. A run whose last step takes it out has done all it was asked for, and says so in the
+  same way: where the body is and how fast it goes stand, and what acts on it at the end does not. So sweep every side
+  the body turns to the stream: `pitch` alone knows nothing of a fin, and a thing that tumbles takes `yaw` all round by
+  `pitch` from -89 to 89. A stream that pushes with less than a hundredth of the body's weight stops nothing: the push
+  on all the members that meet it from outside, added up.
 * **The coefficients are of the speed they were worked out at.** A run at a tenth of it has them all the same.
 * **The force is applied a step at a time, explicitly**: something very light and very large needs a smaller `timestep`.
 

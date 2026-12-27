@@ -232,6 +232,63 @@ def test_a_stream_that_hardly_pushes_may_come_from_anywhere(run):
     assert "findings" not in result and "warnings" not in result
 
 
+def test_what_hardly_pushes_is_added_up_over_the_members(run):
+    """Eight members in air that comes from under them, and was swept from ahead: no one of them is pushed with much."""
+    one = aero(lambda each: [0.001 * x for x in each], sides=[[1.0, 0.0, 0.0]])
+    alone = {"at": [0.0, 0.0, 0.0], "force": one["force"], "moment": one["moment"]}
+    few = {**one, "members": [{"name": "0", **alone}]}
+    many = {**one, "members": [{"name": str(each), **alone} for each in range(8)]}
+    assert "findings" not in run(few, 0.2, gravity=-G)
+    result = run(many, 0.2, gravity=-G)
+    # Eight times 0.001 m^2 of the pressure is a hundredth of what it weighs from here on.
+    when = math.sqrt(0.01 * 0.1 * G / (0.5 * RHO * 0.008)) / G
+    assert result["duration"] == pytest.approx(when, abs=0.004)
+    (finding,) = result["findings"]
+    assert "90 degrees outside" in finding["message"]
+    result = run(many, 0.2, gravity=-G, aero_outside="hold")
+    assert "findings" not in result
+    (said,) = [each for each in result["warnings"] if "cfd/polar" in each]
+    assert "by up to 90 degrees" in said
+
+
+def test_a_member_that_is_where_it_was_swept_does_not_count_for_one_that_is_not(run):
+    """A wind that pushes the body hard, from where it was swept; and a small member of it that swings out of it."""
+    ahead = aero(lambda each: [0.0] * 3, sides=[[1.0, 0.0, 0.0]])
+    much = {"name": "body", "at": [0.0, 0.0, 0.0], "force": [[0.01, 0.0, 0.0]], "moment": [[0.0] * 3]}
+    # Two metres to its side, on a body that turns: it meets the wind and its own way round.
+    small = {"name": "tip", "at": [0.0, 0.0, 2000.0], "force": [[1e-5, 0.0, 0.0]], "moment": [[0.0, 0.0, 1e-9]]}
+    spun = {**much, "moment": [[0.002, 0.0, 0.0]]}
+    table = {**ahead, "members": [spun, small]}
+    result = run(table, 0.3, gravity=-1e-4, wind="10 0 0", mass=1e5)
+    assert "findings" not in result and not any("cfd/polar" in each for each in result.get("warnings", ()))
+    # Of something that weighs nothing, the least push there is counts, and that of the tip is one.
+    assert "findings" in run(table, 0.3, wind="10 0 0", mass=1e5)
+
+
+def test_a_run_that_ends_as_it_leaves_what_was_swept_says_so(run):
+    """Its last step takes it out: no step begins there, but what acts on it at the end is read there."""
+    swept = [[math.cos(each), 0.0, -math.sin(each)] for each in (0.0, 0.1, 0.2)]
+    table = aero(lambda each: [0.0, 0.0, 0.02], sides=swept, between=[[0, 1], [1, 2]])
+    asked = {"wind": "10 0 0", "loads": True}
+    # The first step that begins outside is the one after the last of this run.
+    when = run(table, 1.0, **asked)["duration"]
+    result = run(table, when, **asked)
+    (finding,) = result["findings"]
+    assert finding["severity"] == "error" and "as the run ended" in finding["message"]
+    assert "2 degrees outside of what 'cfd/polar of //p:ball' was swept over" in finding["message"]
+    # It did all it was asked for, so that is how long it was, and it is where it came to.
+    assert result["duration"] == when and result["after"]["time"] == pytest.approx(when)
+    assert result["steps"] == round(when / 0.002)
+    held = run(table, when, aero_outside="hold", **asked)
+    assert "findings" not in held and held["after"] == result["after"]
+    (said,) = [each for each in held["warnings"] if "cfd/polar" in each]
+    assert "as the run ended" in said and "'aero_outside: hold'" in said
+    # A step less, and it never leaves; and where nothing that acts on it is read, nothing read is unknown.
+    for less in ({"duration": when - 0.002, "loads": True}, {"duration": when, "loads": False}):
+        fine = run(table, wind="10 0 0", **less)
+        assert "findings" not in fine and not any("cfd/polar" in each for each in fine.get("warnings", ()))
+
+
 OTHER = """<body name="other" pos="5 5 5"><freejoint/><inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/></body>"""
 
 

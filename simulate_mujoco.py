@@ -487,7 +487,7 @@ class Pushed:
     """
 
     # What is too little a push for it to matter where the stream is from, over the body's weight: something at rest in
-    # still air meets it from anywhere.
+    # still air meets it from anywhere. It is the push on everything that meets it from outside, added up.
     LITTLE = 0.01
     # What 'aero_outside' may be.
     STOP, HOLD = "stop", "hold"
@@ -527,6 +527,8 @@ class Pushed:
         self.off, self.steps, self.away, self.furthest = 0.0, 0, 0, 0.0
         # When the run left what was swept, in seconds, where it is to stop there.
         self.left = None
+        # When it ended, where it had left what was swept by then and by no step before.
+        self.ended = None
 
     def _body(self, names, wanted):
         mujoco, model = self.mujoco, self.model
@@ -587,7 +589,8 @@ class Pushed:
         axes, center = data.xmat[self.body].reshape(3, 3), data.xipos[self.body]
         frame, half = axes @ self.turn, 0.5 * float(self.model.opt.density)
         self.at = data.xpos[self.body] + axes @ self.point
-        self.force, self.about, self.off = numpy.zeros(3), self._resisted(data, velocity[0:3]), 0.0
+        self.force, self.about = numpy.zeros(3), self._resisted(data, velocity[0:3])
+        astray, furthest = 0.0, 0.0
         for (table, place), most in zip(self.asked, self.most):
             arm = data.xpos[self.body] + axes @ place - center if place is not None else numpy.zeros(3)
             going = velocity[3:6] + numpy.cross(velocity[0:3], arm)
@@ -596,8 +599,9 @@ class Pushed:
             pressure = half * float(stream @ stream)
             self.force += pressure * (frame @ force)
             self.about += pressure * (frame @ moment)
-            if pressure * most > self.little:
-                self.off = max(self.off, off)
+            if off > self.margin:
+                astray, furthest = astray + pressure * most, max(furthest, off)
+        self.off = furthest if astray > self.little else 0.0
         self.moment = self.about + numpy.cross(self.at - center, self.force)
         data.xfrc_applied[self.body, 0:3] = self.force
         data.xfrc_applied[self.body, 3:6] += self.moment
@@ -613,9 +617,27 @@ class Pushed:
             self.left = time
         return self.left is None
 
+    def end(self, time):
+        """Look at the state the last step ended in, which no step begins from.
+
+        Every push that brought the body there is known, so where it is and how
+        fast it goes stand. What pushes it there may not be, and with it what
+        is said to act on it at the end.
+        """
+        if self.left is None and self.off > self.margin:
+            self.ended = time
+
     def said(self):
         """The warnings of a run it pushed a body of."""
-        if not self.away or self.left is not None:
+        if self.outside == self.STOP:
+            return []
+        if not self.away and self.ended is not None:
+            return [
+                "as the run ended the stream met the body %.0f degrees outside of what '%s' was swept over, and what"
+                " pushes it there is what is known at the edge of it ('aero_outside: hold'): what acts on it at the end"
+                " is not to be relied on, and where it is and how fast it goes are" % (self.off, self.of)
+            ]
+        if not self.away:
             return []
         return [
             "for %.0f%% of the run the stream met the body from outside of what '%s' was swept over, by up to %.0f"
@@ -624,7 +646,17 @@ class Pushed:
         ]
 
     def findings(self):
-        """Why the run is not to be trusted, where it had to stop."""
+        """Why the run is not to be trusted, where it had to stop or ended where nothing is known."""
+        if self.outside == self.STOP and self.ended is not None:
+            return [
+                {
+                    "severity": "error",
+                    "message": "as the run ended, %.3g s into it, the stream met the body %.0f degrees outside of what"
+                    " '%s' was swept over, so what acts on it at the end is not known; where it is and how fast it"
+                    " goes are: sweep 'yaw:' and 'pitch:' over every side the body turns to the stream, or take what"
+                    " is known at the edge with 'params: {aero_outside: hold}'" % (self.ended, self.off, self.of),
+                }
+            ]
         if self.left is None:
             return []
         return [
@@ -1582,6 +1614,10 @@ def run(mujoco, path, request, started, console):
             % (data.time, DIVERGED_REMEDY)
         )
     after = snapshot(mujoco, model, data, scratch, names, loads, centres, pushed)
+    if pushed is not None and scratch is not None:
+        # The reading was worked out with what pushes the body where the last step left it, which no step has asked
+        # about. Without 'scratch' nothing in the reading comes of that.
+        pushed.end(float(data.time))
     warnings.extend(degraded(mujoco, data))
     # Of a body that is pushed it is known, and is one of its loads.
     dragged = model.nbody > (1 if pushed is None else 2)
@@ -1635,7 +1671,8 @@ def run(mujoco, path, request, started, console):
             result["video"] = recorded
     if warnings:
         result["warnings"] = warnings
-    if pushed is not None and pushed.left is not None:
+    if pushed is not None and pushed.findings():
         result["findings"] = pushed.findings()
-        result["duration"] = pushed.left
+        if pushed.left is not None:
+            result["duration"] = pushed.left
     return result
