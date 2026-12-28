@@ -6,7 +6,7 @@
 #
 #   export:      write a PartCAD scene or assembly out as an MJCF model
 #   import:      read an MJCF model back in as a PartCAD scene or assembly
-#   simulation:  run one in MuJoCo and say where everything ended up
+#   analysis:    run one in MuJoCo and say where everything ended up
 #   open:        open one in the MuJoCo viewer (`pc ide open --with mujoco`)
 #
 # They are declared together because they are one piece of knowledge. A reader
@@ -437,7 +437,7 @@ import:
       include: "included files that could not be resolved"
 
 simulation:
-  mujoco:
+  mujoco: &mujoco
     desc: Run the scene in MuJoCo under gravity and report where everything ended up.
     path: simulate_mujoco.py
     # What this implementation's sandbox needs installed.
@@ -550,6 +550,14 @@ simulation:
     # the same way, frame by frame, once the run is over, and encoded as WebM
     # by FFmpeg -- the one requirement above that it adds. One that cannot be
     # made in what is left of the run's budget is a warning, not a failure.
+
+# The same engine under the name PartCAD has for it since 0.10.157, where
+# `simulation:` is retired. An older PartCAD reads the one above and passes this
+# one over, so both stay until `partcad:` above asks for 0.10.157 or later.
+analysis:
+  mujoco:
+    <<: *mujoco
+    kind: multibody
 
 open:
   mujoco:
