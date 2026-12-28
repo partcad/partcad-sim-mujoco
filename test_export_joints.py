@@ -597,7 +597,7 @@ def _ball(tmp_path, export_mjcf, bore, start):
 
 def test_a_ball_with_no_bound_is_written_at_its_start_and_re_zeroed_there(tmp_path, stand_in_geometry, export_mjcf):
     """MuJoCo's identity is the start, and the joint map turns a reading back by it: J' = J . R_s."""
-    import mujoco
+    mujoco = pytest.importorskip("mujoco")
 
     found, result, path, xml = _ball(tmp_path, export_mjcf, "motion: ball", ", toParams: {turnX: 10, turnY: 20}")
     joint = found.by_name("arm").joint
@@ -621,7 +621,7 @@ def test_a_ball_with_no_bound_is_written_at_its_start_and_re_zeroed_there(tmp_pa
 
 def test_a_bounded_ball_at_its_zero_is_written_with_its_cone_and_no_key(tmp_path, stand_in_geometry, export_mjcf):
     """'range="0 a"': the one angle a ball turns through, which is how PartCAD bounds it too."""
-    import mujoco
+    mujoco = pytest.importorskip("mujoco")
 
     found, result, path, xml = _ball(tmp_path, export_mjcf, "motion: {type: ball, limits: {upper: 20}}", "")
     assert found.by_name("arm").joint.turn_limit == 20.0
@@ -638,7 +638,7 @@ def test_a_bounded_ball_away_from_its_zero_is_written_at_the_zero_and_started_by
     tmp_path, stand_in_geometry, export_mjcf
 ):
     """Its cone stays about PartCAD's zero: the body at the zero, the start in '<key qpos>', and it is reported."""
-    import mujoco
+    mujoco = pytest.importorskip("mujoco")
 
     found, result, path, xml = _ball(
         tmp_path, export_mjcf, "motion: {type: ball, limits: {upper: 20}}", ", toParams: {turnX: 15, turnZ: 30}"

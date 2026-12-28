@@ -82,7 +82,13 @@ desc: Reading, writing, opening and simulating a MuJoCo model, in MJCF.
 # beside the loads it reads. An older one gets the loads without 'parts', so
 # this does not require it -- and a branch other packages track must not raise
 # what it requires.
-partcad: ">=0.8.220"
+#
+# What a run keeps, and the poses it hands over, do require it: the release
+# whose sandbox has the record writer ('record') and the feed ('feed'), and
+# which reads 'keeps:' and 'feed:' below, for 'pc qual sim export' and 'pc qual
+# sim render'. 0.10.129 is the first that has them: 0.10.128 and every release
+# before it were published without 'record' and 'feed'.
+partcad: ">=0.10.129"
 
 docs:
   intro: |
@@ -493,6 +499,22 @@ simulation:
       # What lets the run report every body and joint under PartCAD's name
       # rather than the one MJCF had to write it under; see `names_file` above.
       names_file: true
+    # What the run hands over for PartCAD to draw it with: where every body is,
+    # frame by frame, as it runs ('feed_producer'). A PartCAD that reads this
+    # asks for that instead of pictures, and draws the run itself, from any
+    # viewpoint and at any size, afterwards; one from before it asks for the
+    # pictures and the video, which this plugin still draws.
+    feed: poses
+    # What a run keeps, by type, for 'pc qual sim export -t <type>': each as the
+    # run had it, byte for byte. Declared here so that an export knows which
+    # types it can ask for before anything runs ('simulate_mujoco.keep'). The
+    # scene and nothing else: the recording is a view for a person, which
+    # PartCAD hands out itself, not data for the next tool.
+    keeps:
+      mjcf:
+        desc: >-
+          The scene MuJoCo was started with: the model, the meshes it refers to, and the sidecar of
+          PartCAD's names beside it
     # How long, in seconds of simulated time. Ten is long enough for something
     # that is going to fall over to have fallen over and come to rest.
     duration: 10.0

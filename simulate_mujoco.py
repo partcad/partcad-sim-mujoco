@@ -1401,6 +1401,85 @@ def take_snapshots(path, snapshot, scenes, warnings):
         return {}
 
 
+def feed_producer(request):
+    """The poses feed PartCAD asked for, as a producer of it ('feed'), or None where it asked for none.
+
+    A PartCAD that draws a run itself asks for the poses of its bodies instead of
+    pictures (its 'feed: poses' on this package's declaration): where every body
+    is, at the feed's rate, written as the run goes so that PartCAD takes each
+    frame while MuJoCo is still stepping. One from before feeds has no 'feed'
+    module to import and asks for none, and is answered with the pictures and
+    the video it asked for, drawn here, as it always was.
+    """
+    try:
+        import feed
+    except ImportError:
+        return None
+    producer = feed.Producer(request)
+    return producer if producer.active else None
+
+
+def added_to_scene(mujoco, model):
+    """What the exporter added to the scene PartCAD wrote, for the manifest: what MuJoCo saw that PartCAD did not.
+
+    The ground plane - a plane geom of the world body, its point and its normal
+    in millimetres in the world frame - and the lights ('add_ground_plane',
+    'add_light' in 'export_mjcf.py'); and each height field the exporter made
+    of a shape that PartCAD has as the shape itself ('hfield_asset').
+    """
+    added = []
+    for geom in range(model.ngeom):
+        kind = int(model.geom_type[geom])
+        if kind == int(mujoco.mjtGeom.mjGEOM_PLANE) and int(model.geom_bodyid[geom]) == 0:
+            w, x, y, z = (float(v) for v in model.geom_quat[geom])
+            # The plane's normal is its frame's Z, turned by the geom's orientation.
+            normal = [2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)]
+            added.append(
+                {
+                    "kind": "plane",
+                    "origin": [float(v) * MM_PER_M for v in model.geom_pos[geom]],
+                    "normal": normal,
+                    "name": mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, geom) or "plane",
+                }
+            )
+        elif kind == int(mujoco.mjtGeom.mjGEOM_HFIELD):
+            added.append({"kind": "heightfield", "name": mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, geom)})
+    for light in range(model.nlight):
+        added.append({"kind": "light", "name": mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_LIGHT, light) or "light"})
+    return added
+
+
+def poses(mujoco, model, data, names=AS_WRITTEN):
+    """Where every body is right now, by PartCAD's names: 'snapshot''s bodies, and nothing worked out besides."""
+    return {
+        body_name(mujoco, model, index, names): {
+            "pos": [float(v) * MM_PER_M for v in data.xpos[index]],
+            "quat": [float(v) for v in data.xquat[index]],
+        }
+        for index in range(1, model.nbody)
+    }
+
+
+def joint_values(mujoco, model, data, names=AS_WRITTEN):
+    """Each hinge's and slider's position now, by PartCAD's names, out of 'qpos': what a frame says of the joints."""
+    found = {}
+    for joint in range(model.njnt):
+        # As numbers: a numpy integer is not 'in' a tuple of MuJoCo's enums, though it equals one.
+        kind = int(model.jnt_type[joint])
+        if kind not in (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)):
+            continue
+        name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, joint) or "joint_%d" % joint
+        value = float(data.qpos[model.jnt_qposadr[joint]])
+        found[names.joint(name)] = value * MM_PER_M if kind == int(mujoco.mjtJoint.mjJNT_SLIDE) else value
+    return found
+
+
+def feed_frame(producer, mujoco, model, data, names):
+    """Write the frame due by now, if one is: where every body is, and each joint's position."""
+    if producer is not None and producer.due(data.time):
+        producer.frame(data.time, poses(mujoco, model, data, names), joint_values(mujoco, model, data, names) or None)
+
+
 class Film:
     """The video PartCAD asked for, as the run goes: where every geom was at each frame's instant.
 
@@ -1575,6 +1654,20 @@ def run(mujoco, path, request, started, console):
     film = Film(mujoco, model, request["video"], duration, warnings) if request.get("video") else None
     if film is not None:
         film.watch(data)
+    # The poses PartCAD would like instead, frame by frame, written as the run
+    # goes - whether or not a video was asked for: PartCAD draws the run itself
+    # from them. What the exporter added is said first, so that what is drawn
+    # is what MuJoCo saw, and so is what this run was.
+    producer = feed_producer(request)
+    if producer is not None:
+        producer.manifest(
+            list(before["bodies"]),
+            added_to_scene(mujoco, model),
+            timestep=float(model.opt.timestep),
+            gravity=[float(v) for v in model.opt.gravity],
+            duration=duration,
+        )
+        feed_frame(producer, mujoco, model, data, names)
 
     trace = []
     next_sample = duration / (samples + 1) if samples > 0 else None
@@ -1602,6 +1695,7 @@ def run(mujoco, path, request, started, console):
         guard.check(steps, data.time, duration)
         if film is not None:
             film.watch(data)
+        feed_frame(producer, mujoco, model, data, names)
         if next_sample is not None and data.time >= next_sample:
             trace.append(snapshot(mujoco, model, data, scratch, names, loads, centres, pushed))
             next_sample += duration / (samples + 1)
@@ -1669,6 +1763,9 @@ def run(mujoco, path, request, started, console):
         recorded = film.record(path, guard.deadline, warnings)
         if recorded:
             result["video"] = recorded
+    # What the run read, kept for 'pc qual sim export' (see 'keep'), with what
+    # it ran under that the file does not say.
+    keep(request, scene_file, warnings, ran={"timestep": float(model.opt.timestep), "gravity": list(model.opt.gravity)})
     if warnings:
         result["warnings"] = warnings
     if pushed is not None and pushed.findings():
@@ -1676,3 +1773,184 @@ def run(mujoco, path, request, started, console):
         if pushed.left is not None:
             result["duration"] = pushed.left
     return result
+
+
+def ran_with(scene_file, ran, warnings=None):
+    """Write the time step and the gravity a run used into its model's '<option>', as MuJoCo reads them back."""
+    from xml.etree import ElementTree
+
+    try:
+        tree = ElementTree.parse(scene_file)
+    except (OSError, ElementTree.ParseError) as e:
+        if warnings is not None:
+            warnings.append("the scene kept could not be told what the run used: %s" % e)
+        return
+    root = tree.getroot()
+    option = root.find("option")
+    if option is None:
+        option = ElementTree.Element("option")
+        root.insert(0, option)
+    option.set("timestep", repr(float(ran["timestep"])))
+    option.set("gravity", " ".join(repr(float(v)) for v in ran["gravity"]))
+    tree.write(scene_file, encoding="utf-8", xml_declaration=False)
+
+
+# The attributes MuJoCo reads a file from, on the elements it reads them on,
+# and the '<compiler>' attribute naming the directory each is under ('assetdir'
+# where that one is not given; None: the model's own directory). A 'file' on any
+# other element is nothing MuJoCo opens - '<body file="run.mp4"/>' kept the
+# recording - and a cube texture's six faces are files of their own.
+FILE_ATTRIBUTES = {
+    "mesh": (("file",), "meshdir"),
+    "skin": (("file",), "meshdir"),
+    "hfield": (("file",), "meshdir"),
+    "flexcomp": (("file",), "meshdir"),
+    "texture": (("file", "fileright", "fileleft", "fileup", "filedown", "filefront", "fileback"), "texturedir"),
+    "include": (("file",), None),
+    "model": (("file",), None),
+}
+
+# How deep '<include>' is followed, each file once.
+INCLUDE_DEPTH = 8
+
+
+def _elements(scene_file):
+    """Every element of the model in document order, an '<include>' followed where it is (once, through no link)."""
+    from xml.etree import ElementTree
+
+    base = os.path.dirname(os.path.abspath(scene_file))
+    seen = set()
+
+    def walk(path, depth):
+        seen.add(os.path.realpath(path))
+        for element in ElementTree.parse(path).getroot().iter():
+            yield element
+            if element.tag != "include" or depth >= INCLUDE_DEPTH:
+                continue
+            name = element.get("file")
+            relative = _inside(name, "")
+            if relative is None:
+                continue
+            included = os.path.join(base, relative)
+            if _link_on_the_way(base, relative) or not os.path.isfile(included):
+                continue
+            if os.path.realpath(included) in seen:
+                continue
+            try:
+                yield from walk(included, depth + 1)
+            except ElementTree.ParseError:
+                continue
+
+    return list(walk(scene_file, 0))
+
+
+def _inside(name, under):
+    """'name' under 'under', relative to the model's directory, or None where it is no path inside it."""
+    if not name:
+        return None
+    relative = os.path.normpath(os.path.join(under or "", name))
+    if os.path.isabs(relative) or relative == os.pardir or relative.startswith(os.pardir + os.sep):
+        return None
+    if relative in (os.curdir, ""):
+        return None
+    return relative
+
+
+def _link_on_the_way(base, relative):
+    """The first part of 'relative' below 'base' that is a link, as a path relative to 'base'; None where none is."""
+    path = base
+    walked = []
+    for part in relative.split(os.sep):
+        path = os.path.join(path, part)
+        walked.append(part)
+        if os.path.islink(path):
+            return os.path.join(*walked)
+    return None
+
+
+def referenced(scene_file):
+    """The files the scene refers to beside it, each by its path relative to the model's directory, in order.
+
+    What MuJoCo reads a file from (FILE_ATTRIBUTES), resolved as it resolves
+    them: under '<compiler meshdir>' or 'texturedir', or 'assetdir' where
+    those are not given, with every '<compiler>' of the model merged - MuJoCo
+    reads them all, and a later one's attribute wins - and an '<include>'
+    followed. Read from the model rather than assumed: the exporter writes its
+    meshes under '<stem>_meshes/' unless told otherwise, and a package that
+    re-tunes the export for its own scenes is read above this one's
+    ('simulation._scene_export'), so its 'mesh_dir' reaches the scene a
+    simulation is handed. A path that leaves the model's directory is not the
+    scene's to keep.
+    """
+    elements = _elements(scene_file)
+    compiler = {}
+    for element in elements:
+        if element.tag == "compiler":
+            compiler.update(element.attrib)
+    found = []
+    for element in elements:
+        spec = FILE_ATTRIBUTES.get(element.tag)
+        if spec is None:
+            continue
+        attributes, directory = spec
+        under = (compiler.get(directory) or compiler.get("assetdir") or "") if directory else ""
+        for attribute in attributes:
+            relative = _inside(element.get(attribute), under)
+            if relative is not None and relative not in found:
+                found.append(relative)
+    return found
+
+
+def keep(request, scene_file, warnings=None, ran=None):
+    """Keep the scene MuJoCo was started with in PartCAD's record of the run, as 'mjcf', for 'pc qual sim export'.
+
+    The model, each file it refers to beside it ('referenced': the meshes,
+    wherever the export put them, each under its own path and nothing else of
+    the directory it is in) and the sidecar of PartCAD's names, so that what is
+    handed out opens in MuJoCo as it is. All of it is already in the run's
+    directory, which is the record, and is listed rather than copied (PartCAD's
+    'record'). Nothing else: a recording is a view for a person, which PartCAD
+    hands out itself, not data for the next tool. A file reached through a link
+    is not kept - a record keeps no link - and is said, into 'warnings', rather
+    than failing a run that has already happened. The types kept, sorted; none
+    where PartCAD asked for no record.
+    """
+    import record
+
+    kept = record.Record(request)
+    if not kept:
+        return []
+    if ran:
+        # The time step and the gravity the run used, which it set in memory
+        # over what the file says ('run_parameters', a 'gravity' parameter):
+        # written into the file kept, so that what opens in MuJoCo is what ran.
+        # Its starting state is the file's already - its 'start' keyframe
+        # where the exporter wrote one ('write_keyframe').
+        ran_with(scene_file, ran, warnings)
+    kept.keep("mjcf", scene_file)
+    base = os.path.dirname(os.path.abspath(scene_file))
+
+    def keep_one(relative):
+        link = _link_on_the_way(base, relative)
+        if link is not None:
+            if warnings is not None:
+                warnings.append(
+                    "'%s' is not kept with the scene for 'pc qual sim export': %s is a link, which a record does "
+                    "not keep" % (relative.replace(os.sep, "/"), link.replace(os.sep, "/"))
+                )
+            return
+        if os.path.isfile(os.path.join(base, relative)):
+            kept.keep("mjcf", os.path.join(base, relative))
+
+    for relative in referenced(scene_file):
+        keep_one(relative)
+    try:
+        import naming
+
+        sidecar = naming.sidecar_path(scene_file)
+    except (ImportError, AttributeError):
+        sidecar = None
+    if sidecar and os.path.lexists(sidecar):
+        keep_one(os.path.relpath(sidecar, base))
+    kept.write()
+    return sorted(kept.kept)

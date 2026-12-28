@@ -402,6 +402,24 @@ Two export options decide the rest:
 | `static` | `true` | Weld every body nothing holds to the world: a file written to be looked at keeps the scene where it was drawn. Joints inside an assembly are written either way, so a pendulum opened in MuJoCo's viewer still swings, and a floating joint's body is free either way, since the assembly says it is loose. The simulation asks for `static: false`, which gives each body nothing holds a `<freejoint>` too. |
 | `flatten` | — | Gone. It made every node holding geometry a free body of its own, which the body rule now says of every element of a scene and of nothing inside an assembly. Passing it is reported. |
 
+## The poses PartCAD draws the run from
+
+A PartCAD that draws a run itself (its `feed: poses`, on this package's
+declaration) asks for no picture and no video. It asks instead for the run's
+*poses*: where every body is, at 25 frames a second of simulated time, and each
+hinge's and slider's position - written as MuJoCo steps, at the place the video
+below keeps its frames, frame by frame into the spool its request names, so
+that PartCAD takes each frame while the run is still going, and draws the run
+from any viewpoint, at any size, over any stretch of it, afterwards and without
+running it again (`feed_producer`). Before the first frame, the feed's manifest
+says what the exporter added to the scene PartCAD wrote - the ground plane, the
+light, a height field made of a shape - and the time step and the gravity the
+run used, so that what PartCAD draws is what MuJoCo saw.
+
+A PartCAD from before that asks for the pictures and the video below, which
+this package still draws: its own drawing stays as the fallback until its
+`partcad:` floor passes the release that draws.
+
 ## Snapshots
 
 PartCAD asks every run for two pictures of the scene — one before anything
@@ -466,6 +484,30 @@ frame draws again only what moved. It never costs the run its answer: it is
 drawn last, inside what is left of the run's budget, and one that would not be
 finished in time is given up, as is one that cannot be drawn or encoded on
 this machine, with a warning saying why.
+
+## What a run keeps
+
+A run also keeps the scene MuJoCo was started with, for the next tool, in PartCAD's record of the run - the
+directory the scene was exported into:
+
+| type | what it is |
+| --- | --- |
+| `mjcf` | the model, what it refers to beside it (the meshes, `<scene>_meshes/` unless a package's `mesh_dir` put them elsewhere) and the sidecar of PartCAD's names (`<scene>.names.json`) |
+
+```shell
+pc qual sim export -t mjcf :block        # block.<simulation>.mjcf/: the model, its meshes, its names
+```
+
+It is handed out as the run had it, so the `mjcf` directory opens in MuJoCo's own viewer as it is - the
+model refers to its meshes by the names it was written with, and which files those are is read from the model
+rather than assumed - with what the run set in memory over what the file said written into its `<option>`: the
+time step and the gravity the run used (`ran_with`). Where it starts is the file's already: its `start` keyframe,
+where the exporter wrote one. Nothing else is kept: a recording is a view for a person, which PartCAD hands out itself,
+not data for the next tool. `keeps:` on the `simulation:` declaration says the same, so any other type is refused
+before anything runs. The record is cached with the run, so exporting a run that has not changed runs nothing.
+It takes a PartCAD whose sandbox has the record writer: this package's `partcad:` floor, the release PartCAD's
+change is merged as. A simulation
+has no verdicts of PartCAD's to share: whether it held is its `validation:`, which PartCAD evaluates.
 
 ## Parameters
 
@@ -778,6 +820,9 @@ against the sandbox contract that lives there — `ocp_serialize`, `urdf_common`
 way a sandbox does. CI installs it from PartCAD's `devel` branch, so that a
 change to that contract fails here before it is released.
 It needs no MuJoCo, because reading and writing a model do not involve one.
+
+`test_keeps.py` checks what a run keeps for `pc qual sim export` -- the scene and what it refers to, read from
+the model -- and that the declaration says the same. It needs `partcad` with its record writer, and no MuJoCo.
 
 `test_names.py` checks MJCF's naming rules and the sidecar the export writes,
 and runs a scene with a body called `world` and a pendulum whose arm is called
