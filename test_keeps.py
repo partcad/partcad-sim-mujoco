@@ -141,19 +141,19 @@ def test_what_a_run_keeps_is_what_partcad_yaml_declares():
     assert sorted(declared["simulation"]["mujoco"]["keeps"]) == ["mjcf"]
 
 
-def test_partcad_floor_is_one_lower_bound_set_when_partcad_s_change_is_released():
-    """The release with what this needs is the one PartCAD's change is merged as, and is set then, as the last step.
+def test_partcad_floor_is_one_lower_bound_and_what_is_said_of_it_is_of_that_release():
+    """The floor is the first release with what this needs, and the comment over it says so of the same one.
 
-    Until then the floor is one a checkout of that change satisfies, and no
-    number here pins it: a number in a test is one more place to forget.
+    No number here pins it: a number in a test is one more place to forget.
     """
     import re
 
     with open(os.path.join(HERE, "partcad.yaml"), encoding="utf-8") as f:
         text = f.read()
-    assert re.fullmatch(r">=\d+\.\d+\.\d+", yaml.safe_load(text)["partcad"])
+    floor = yaml.safe_load(text)["partcad"]
+    assert re.fullmatch(r">=\d+\.\d+\.\d+", floor)
     said = " ".join(line.lstrip("# ") for line in text[: text.index("\npartcad:")].splitlines()[-8:])
-    assert "set when PartCAD's change is released" in " ".join(said.split())
+    assert "%s is the first that has them" % floor[2:] in " ".join(said.split())
 
 
 # --- S4 of the review: the files the model reads, and nothing else ----------------------
