@@ -6,7 +6,7 @@
 #
 #   export:      write a PartCAD scene or assembly out as an MJCF model
 #   import:      read an MJCF model back in as a PartCAD scene or assembly
-#   simulation:  run one in MuJoCo and say where everything ended up
+#   analysis:    run one in MuJoCo and say where everything ended up
 #   open:        open one in the MuJoCo viewer (`pc ide open --with mujoco`)
 #
 # They are declared together because they are one piece of knowledge. A reader
@@ -445,7 +445,7 @@ import:
       include: "included files that could not be resolved"
 
 simulation:
-  mujoco:
+  mujoco: &mujoco
     desc: Run the scene in MuJoCo under gravity and report where everything ended up.
     path: simulate_mujoco.py
     # What this implementation's sandbox needs installed.
@@ -485,6 +485,13 @@ simulation:
     # this script is started, so this is what decides which exporter runs rather
     # than anything the script says at runtime.
     format: mjcf
+    # What a scene may state that not every engine reads: a `medium:` that moves
+    # (`{material: ..., velocity: [8, 0, 0]}`), which is MuJoCo's `<option wind>`.
+    # A PartCAD that has such a medium refuses it to an engine that does not say
+    # so; an older one hands this over as a parameter nothing reads. And what a
+    # flow around an object was worked out to do to it, for a body of the run
+    # (`aero: {from: cfd/polar}`); see 'Pushed' in 'simulate_mujoco.py'.
+    reads: [wind, aero]
     # How that export is asked for -- every free body free to move, the
     # opposite of what a file written to be looked at says, for the reason
     # `static` gives above. It is stated here, by the plugin, because the plugin
@@ -515,6 +522,12 @@ simulation:
     duration: 10.0
     # MuJoCo's own timestep unless this says otherwise, in seconds.
     # timestep: 0.002
+    #
+    # What a run whose scenario says `aero:` does once the body meets the stream
+    # from outside of what the flow was swept over, where nobody worked out what
+    # it is pushed with: `stop`, with a finding that fails the scenario, or `hold`
+    # what is known at the edge of the sweep, with a warning of for how long.
+    aero_outside: stop
     #
     # The gravity to run under, in m/s^2, over whatever the model says. No
     # default, for the reason the exporter above has none: the model already
@@ -561,6 +574,14 @@ simulation:
     # the same way, frame by frame, once the run is over, and encoded as WebM
     # by FFmpeg -- the one requirement above that it adds. One that cannot be
     # made in what is left of the run's budget is a warning, not a failure.
+
+# The same engine under the name PartCAD has for it since 0.10.157, where
+# `simulation:` is retired. An older PartCAD reads the one above and passes this
+# one over, so both stay until `partcad:` above asks for 0.10.157 or later.
+analysis:
+  mujoco:
+    <<: *mujoco
+    kind: multibody
 
 open:
   mujoco:
